@@ -1,0 +1,50 @@
+{
+  "greedy_low_code": {
+    "ctok": 1024,
+    "ptok": 174,
+    "sec": 6.36,
+    "tps": 173.51,
+    "pp_tps": 380.1,
+    "preview": "Here is a complete, type-annotated implementation of Dijkstra's shortest path algorithm using `heapq`.\n\nIt supports weig"
+  },
+  "spec_t10_rbtree": {
+    "ctok": 1536,
+    "ptok": 165,
+    "sec": 13.78,
+    "tps": 113.17,
+    "pp_tps": 576.9,
+    "preview": ""
+  },
+  "spec_t06_sql": {
+    "ctok": 1536,
+    "ptok": 175,
+    "sec": 13.55,
+    "tps": 113.96,
+    "pp_tps": 373.0,
+    "preview": ""
+  },
+  "code_edit_suffix": {
+    "ctok": 1364,
+    "ptok": 1459,
+    "sec": 4.55,
+    "tps": 419.84,
+    "pp_tps": 1093.2,
+    "preview": "def handler_0(x: int, y: int) -> int:\n    return (x * 3 + y * 7) % 1009\n\ndef handler_1(x: int, y: int) -> int:\n    retur"
+  },
+  "greedy_arith": {
+    "ctok": 1024,
+    "ptok": 180,
+    "sec": 5.23,
+    "tps": 198.61,
+    "pp_tps": 425.3,
+    "preview": "The sum of the first $n$ squares is\n\n$$S(n)=\\sum_{k=1}^{n} k^{2}=1^{2}+2^{2}+\\cdots+n^{2}$$\n\nWe compute $S(100)$ in bloc"
+  },
+  "needle_64k": {
+    "ctok": 315,
+    "ptok": 67383,
+    "sec": 50.69,
+    "tps": 107.21,
+    "pp_tps": 1409.9,
+    "preview": "918273"
+  }
+}

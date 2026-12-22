@@ -1,9 +1,9 @@
 {
   "release": "Muse-Glimmer-1.5-30B-YURI-1M",
-  "version": "1.1.0",
-  "status": "public_release_1_with_rco_gguf_tiers",
-  "base_model": "Muse-Glimmer-1.5-30B (self-contained post-norm abliterated RCO GGUF tiers bundled directly on Hugging Face; optional sm_86 1M C++ engine uses upstream packed-int4 format)",
-  "engine_base_commit": "84fd125",
+  "version": "1.2.0",
+  "status": "public_release_v1_2_0_native_gguf_1m",
+  "base_model": "Muse-Glimmer-1.5-30B (self-contained post-norm abliterated RCO GGUF tiers run directly at up to 1M pure VRAM on v1.2.0 engine with zero separate packed-int4 download)",
+  "engine_base_commit": "bf172658fe448c9697a03ee63ec41270eeee2924 (legacy v1.0 patch on 84fd125)",
   "strata_gguf_verified_version": "v0.2.38 (strata-glimmer 0.1.90, commit 91eb3c22e7e3)",
   "policy_omission_note": "USAGE_POLICY.md omitted per user instruction.",
   "files": [
@@ -125,6 +125,13 @@
       "sha256": "2d3b974ad425b6226e6ce509f569949fd5895551a430f09907b51e7d44f84fc6",
       "license": "MIT",
       "role": "Contrastive Layer-1 Engram adapter (YENGP1 v2, rank=64, orthogonalized vs refusal)"
+    },
+    {
+      "file": "patches/yuri-glimmer15-sm86-v1.2.0.patch",
+      "bytes": 144838,
+      "sha256": "87d4f9ef0326a8d155e0e969f0f64935405e64386812df3fbe1b8c09d29d05bd",
+      "license": "MIT",
+      "role": "v1.2.0 clean-room diff against alesha-pro/Strata @ bf17265 (native GSQ-RCO GGUF INT8 TC + KVQSA v2 1M + Lossless DFlash-2 temp>0 + WMMA Engram)"
     },
     {
       "file": "patches/yuri-glimmer15-sm86.patch",

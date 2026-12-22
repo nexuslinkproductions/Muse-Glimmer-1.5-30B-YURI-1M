@@ -1,0 +1,2971 @@
+diff --git c/engine/src/glimmer15/CMakeLists.txt w/engine/src/glimmer15/CMakeLists.txt
+index 614e3a753..e0fbf023f 100644
+--- c/engine/src/glimmer15/CMakeLists.txt
++++ w/engine/src/glimmer15/CMakeLists.txt
+@@ -63,10 +63,10 @@ endif()
+ 
+ if(GLIMMER_CUDA)
+   set(c_objects)
+-  foreach(unit kernels/attn_prep kernels/attn_int8 kernels/attn_sm86 kernels/norm_quant_sm86 prefill/attention target/target_engine)
++  foreach(unit kernels/attn_prep kernels/attn_int8 kernels/attn_sm86 kernels/qsa_sm86 kernels/norm_quant_sm86 prefill/attention target/target_engine)
+     get_filename_component(name ${unit} NAME)
+     add_custom_command(OUTPUT ${name}.o
+-      COMMAND ${NVCC} ${flags} -c ${CMAKE_CURRENT_SOURCE_DIR}/glimmer/${unit}.cu -o ${name}.o
++      COMMAND ${NVCC} ${flags} -O3 -c ${CMAKE_CURRENT_SOURCE_DIR}/glimmer/${unit}.cu -o ${name}.o
+       DEPENDS glimmer/${unit}.cu ${attn_headers} glimmer/kernels/attn_prep.cuh glimmer/kernels/norm_internal.cuh glimmer/kernels/float_norm.cuh glimmer/kernels/kv_quant.cuh glimmer/target/target_engine.hpp)
+     list(APPEND c_objects ${name}.o)
+   endforeach()
+diff --git c/engine/src/glimmer15/glimmer/kernels/attn_prep.cuh w/engine/src/glimmer15/glimmer/kernels/attn_prep.cuh
+index 01e2a2bd6..fa409665a 100644
+--- c/engine/src/glimmer15/glimmer/kernels/attn_prep.cuh
++++ w/engine/src/glimmer15/glimmer/kernels/attn_prep.cuh
+@@ -36,6 +36,9 @@ struct Cache {
+     int first=0;  // split index of the first CTA in this wave
+     int stride=0; // records per row and head, 0 for the split count
+     bool fine=false; // M=1 may use shorter splits, which round differently
++    const int *blk_ids=nullptr;
++    const int *blk_cnt=nullptr;
++    int blk_stride=0;
+     __host__ __device__ int kv() const { return heads==32 ? 2 : 1; }
+     __host__ __device__ int index(int t,int h) const {
+         return (global?t:t%ring)*kv()+h;
+@@ -68,4 +71,7 @@ void swiglu(int rows,int width,const B *gate,const B *up,B *out,Quant,cudaStream
+ // Raw BF16 HF weights. final=true for unshifted final RMS gain.
+ void norm(int rows,B *residual,const B *branch,const B *post,const B *pre,
+           B *out,Quant,bool final,cudaStream_t);
++void norm_intervene(int rows,B *residual,const B *branch,const B *post,const B *pre,
++                    const float *pdir,float pscale,const float *sdir,float sscale,
++                    B *out,Quant,bool final,cudaStream_t);
+ }
+diff --git c/engine/src/glimmer15/glimmer/kernels/attn_sm86.cu w/engine/src/glimmer15/glimmer/kernels/attn_sm86.cu
+index 5ffb90906..6ed7b9b9d 100644
+--- c/engine/src/glimmer15/glimmer/kernels/attn_sm86.cu
++++ w/engine/src/glimmer15/glimmer/kernels/attn_sm86.cu
+@@ -356,7 +356,17 @@ void attention(Cache c,int m,int chunk,const B *q,const B *gate,B *out,
+     // populated tiles, GQA sharing wins back throughput.
+     static const int slab=getenv("GLIMMER_SLAB")?atoi(getenv("GLIMMER_SLAB")):-1;
+     const bool few=splits(c,chunk)*c.heads<=82;
+-    if((slab>=0?slab:few)&&!ordered&&!override_gqa&&!grouped&&!plain&&m==16&&chunk==256){
++    const bool sparse_qsa = c.global && c.blk_ids != nullptr;
++    int n = sparse_qsa ? ((c.blk_stride * 4 + chunk - 1) / chunk) : splits(c, chunk);
++    if (sparse_qsa) {
++        dim3 grid(n, c.heads / (m == 1 ? (c.heads == 8 ? 8 : 16) : 4), (m + 15) / 16);
++        if (m == 1) {
++            if (c.heads == 8) flash_sparse<8, true><<<grid, 32, 0, stream>>>(c, m, chunk, q, p);
++            else flash_sparse<16, true><<<grid, 32, 0, stream>>>(c, m, chunk, q, p);
++        } else {
++            flash_sparse<4, false><<<grid, 4 * 32, 0, stream>>>(c, m, chunk, q, p);
++        }
++    } else if((slab>=0?slab:few)&&!ordered&&!override_gqa&&!grouped&&!plain&&m==16&&chunk==256){
+         dim3 grid(splits(c,chunk),c.heads);
+         (!c.global?parallel_slab<false,false>:c.wide?parallel_slab<true,true>:parallel_slab<true,false>)
+             <<<grid,512,sizeof(SlabTile),stream>>>(c,q,p);
+@@ -381,7 +391,6 @@ void attention(Cache c,int m,int chunk,const B *q,const B *gate,B *out,
+         else query_warp<false><<<grid,128,0,stream>>>(c,chunk,q,p);
+     }else if(m==1) (c.global?run<1,true>:run<1,false>)(c,m,chunk,q,p,stream);
+     else (c.global?run<16,true>:run<16,false>)(c,m,chunk,q,p,stream);
+-    int n=splits(c,chunk);
+     if((z.amax||z.a)&&!z.phase&&n<=32&&m>=8){
+         if(c.heads==32)fused_gate<32><<<m,1024,0,stream>>>(n,p,gate,out,z);
+         else if(c.heads==16)fused_gate<16><<<m,512,0,stream>>>(n,p,gate,out,z);
+diff --git c/engine/src/glimmer15/glimmer/kernels/attn_tile.cuh w/engine/src/glimmer15/glimmer/kernels/attn_tile.cuh
+index 45e0eb548..4a99b9bfa 100644
+--- c/engine/src/glimmer15/glimmer/kernels/attn_tile.cuh
++++ w/engine/src/glimmer15/glimmer/kernels/attn_tile.cuh
+@@ -172,4 +172,130 @@ __global__ __launch_bounds__(Serial?32:G*32) void flash(Cache c,int rows,int chu
+     }
+ }
+ 
++// Sparse KV32 flash attention over per-slab block list (falls back densely when blk_cnt[z] < 0).
++template<int G,bool Serial>
++__global__ __launch_bounds__(Serial?32:G*32) void flash_sparse(Cache c,int rows,int chunk,const B* q,Partial* p){
++    __shared__ __align__(16) B keys[1][16][136],vals[1][16][136];
++    int lane=threadIdx.x%32,rr=lane/4,t=lane%4;
++    int h=blockIdx.y*G+threadIdx.x/32,pos=*c.pos+blockIdx.z*16;
++    rows=min(rows-int(blockIdx.z)*16,16);
++    q+=blockIdx.z*16*c.heads*128;
++    p+=size_t(blockIdx.z)*16*c.heads*gridDim.x;
++    const int n_wblk=c.blk_cnt[blockIdx.z];
++    const bool dense=(n_wblk<0);
++    const int limit=dense?(pos+rows):(n_wblk*4);
++    const int start=blockIdx.x*chunk;
++    const int end=min(limit,start+chunk);
++    if(end<=start||(c.error&&*c.error)){
++        if(lane<(Serial?G:rows)){
++            auto& dst=p[(Serial?h+lane:lane*c.heads+h)*gridDim.x+blockIdx.x];
++            dst.mass=0;
++        }
++        return;
++    }
++    const int* row_blks=c.blk_ids+size_t(blockIdx.z)*c.blk_stride;
++    float acc[16][4]={};
++    float peak[2]={-CUDART_INF_F,-CUDART_INF_F},mass[2]={};
++    int ar=Serial?rr:(rr<rows?rr*c.heads:0);
++    int br=Serial?((rr+8)%G):(rr+8<rows?(rr+8)*c.heads:0);
++    Word qa[8][4];
++    #pragma unroll
++    for(int i=0;i<8;i++){
++        if constexpr(G==16&&!Serial)continue;
++        auto a=(const Word*)(q+(ar+h)*128+16*i+2*t);
++        auto b=(const Word*)(q+(br+h)*128+16*i+2*t);
++        qa[i][0]=a[0];qa[i][1]=b[0];qa[i][2]=a[4];qa[i][3]=b[4];
++    }
++    #pragma unroll 1
++    for(int base=start;base<end;base+=16){
++        auto K=keys[0],V=vals[0];
++        __syncthreads();
++        #pragma unroll
++        for(int l=0;l<256;l+=(Serial?32:32*G)){
++            int u=l+threadIdx.x;
++            if(u<256){
++                int i=u/16,col=(u%16)*8;
++                uint4 k={},v={};
++                int vt=base+i;
++                if(vt<end){
++                    int phys=dense?vt:(row_blks[vt>>2]*4+(vt&3));
++                    int off=c.index(phys,h/16)*128+col;
++                    k=dequant(c.k,off/32,(col%32)/8,false);
++                    v=dequant(c.v,off/32,(col%32)/8,false);
++                }
++                *(uint4*)&K[i][col]=k;*(uint4*)&V[i][col]=v;
++            }
++        }
++        __syncthreads();
++        float z[2][4]={};
++        #pragma unroll
++        for(int i=0;i<8;++i){
++            int col=16*i+2*t;
++            if constexpr(G==16&&!Serial){
++                auto a=(const volatile Word*)(q+(ar+h)*128+col);
++                auto b=(const volatile Word*)(q+(br+h)*128+col);
++                qa[i][0]=a[0];qa[i][1]=b[0];qa[i][2]=a[4];qa[i][3]=b[4];
++            }
++            #pragma unroll
++            for(int j=0;j<2;++j){
++                auto w=(const Word*)&K[rr+j*8][col];
++                mm(z[j],qa[i][0],qa[i][1],qa[i][2],qa[i][3],w[0],w[4]);
++            }
++        }
++        float old[2];
++        #pragma unroll
++        for(int m=0;m<2;++m){
++            int row=Serial?0:rr+8*m;float mx=peak[m];
++            #pragma unroll
++            for(int j=0;j<4;++j){
++                int at=base+(j/2)*8+2*t+j%2;
++                int phys=(at<end)?(dense?at:(row_blks[at>>2]*4+(at&3))):0x7fffffff;
++                auto& u=z[j/2][2*m+j%2];
++                u=(at<end&&phys<=pos+row)?u*0.08838834764831845f:-CUDART_INF_F;
++                mx=fmaxf(mx,u);
++            }
++            mx=fmaxf(mx,__shfl_xor_sync(~0u,mx,1));
++            mx=fmaxf(mx,__shfl_xor_sync(~0u,mx,2));
++            bool active=mx!=-CUDART_INF_F;
++            old[m]=active?expf(peak[m]-mx):0.f;
++            float den=0;
++            #pragma unroll
++            for(int j=0;j<4;++j){
++                auto& u=z[j/2][2*m+j%2];
++                u=active?expf(u-mx):0.f;den+=u;
++            }
++            den+=__shfl_xor_sync(~0u,den,1);
++            den+=__shfl_xor_sync(~0u,den,2);
++            mass[m]=mass[m]*old[m]+den;peak[m]=mx;
++        }
++        Word hi[4],lo[4];
++        #pragma unroll
++        for(int j=0;j<4;++j){
++            float a=z[j/2][j%2*2],b=z[j/2][j%2*2+1];
++            hi[j]=pair(a,b);lo[j]=pair(a-float(B(a)),b-float(B(b)));
++        }
++        #pragma unroll
++        for(int j=0;j<16;++j){
++            Word x,y,addr=__cvta_generic_to_shared(&V[lane%16][8*j]);
++            asm("ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16 {%0,%1}, [%2];"
++                :"=r"(x),"=r"(y):"r"(addr));
++            #pragma unroll
++            for(int i=0;i<4;++i)acc[j][i]*=old[i/2];
++            mm(acc[j],hi[0],hi[1],hi[2],hi[3],x,y);
++            mm(acc[j],lo[0],lo[1],lo[2],lo[3],x,y);
++        }
++    }
++    #pragma unroll
++    for(int m=0;m<2;++m){
++        int row=rr+8*m;
++        if(row>=(Serial?G:rows))continue;
++        auto& dst=p[(Serial?h+row:row*c.heads+h)*gridDim.x+blockIdx.x];
++        if(!t){dst.peak=peak[m];dst.mass=mass[m];}
++        #pragma unroll
++        for(int j=0;j<16;++j){
++            dst.y[j*8+2*t]=acc[j][m*2];dst.y[j*8+2*t+1]=acc[j][m*2+1];
++        }
++    }
++}
++
+ }
+diff --git c/engine/src/glimmer15/glimmer/kernels/linear.cu w/engine/src/glimmer15/glimmer/kernels/linear.cu
+index 2bd627b73..6615e5b20 100644
+--- c/engine/src/glimmer15/glimmer/kernels/linear.cu
++++ w/engine/src/glimmer15/glimmer/kernels/linear.cu
+@@ -741,7 +741,7 @@ cudaError_t conv_prefill(const bf *x,const bf *w,bf *y,int m,int n,int k,cudaStr
+ }
+ cudaError_t quantize(const bf *x,int m,int k,int phase,A8 a,bf *qdq,
+                      const half *fixed,cudaStream_t s){
+-    if(!x||!a.a||!a.scale||!a.sums||m<1||(m>16&&m!=64&&m!=128)||!valid_k(k,phase))return cudaErrorInvalidValue;
++    if(!x||!a.a||!a.scale||!a.sums||m<1||(m>16&&m!=32&&m!=64&&m!=128)||!valid_k(k,phase))return cudaErrorInvalidValue;
+     if(!fixed){
+         row_scale<<<m,256,0,s>>>(x,k,a.scale);
+         auto e=cudaGetLastError();if(e!=cudaSuccess)return e;
+@@ -808,7 +808,7 @@ size_t workspace(const Job& j){
+ cudaError_t launch(const Job& request,void *scratch,size_t bytes,cudaStream_t s){
+     Job j=request;
+     j.tile=select_tile(request);
+-    if(j.m<1||(j.m>16&&j.m!=64&&j.m!=128)||j.count<=0||j.count>4||j.split<1||j.split>16||
++    if(j.m<1||(j.m>16&&j.m!=32&&j.m!=64&&j.m!=128)||j.count<=0||j.count>4||j.split<1||j.split>16||
+        (j.subgroup!=8&&j.subgroup!=16&&j.subgroup!=32)||(j.tile!=64&&j.tile!=32&&j.tile!=8&&j.tile!=16)||
+        (j.head!=Head::none&&j.head!=Head::greedy&&j.head!=Head::draft16)||
+        (!j.out&&!j.rounded&&!j.direct[0]&&j.head==Head::none)||
+@@ -828,7 +828,7 @@ cudaError_t launch(const Job& request,void *scratch,size_t bytes,cudaStream_t s)
+     bool panel=j.tile==16&&j.m==16&&j.a.a&&!j.swiglu&&(j.split==1||j.compact);
+     for(int i=0;i<j.count;++i)if(j.w[i].l.n%16)panel=false;
+     if((!direct&&j.tile==8)||j.tile==16)p.job.tile=64;
+-    if(j.m>16)p.job.tile=j.tile==32?32:64;
++    if(j.m>16)p.job.tile=(j.tile==32&&j.m!=32)?32:64;
+     int tile=local?(j.swiglu?8:j.tile):direct?8:j.m<3?128/j.subgroup:(j.swiglu?p.job.tile/2:p.job.tile);
+     int blocks=0;
+     for(int i=0;i<j.count;++i){
+@@ -924,6 +924,10 @@ cudaError_t launch(const Job& request,void *scratch,size_t bytes,cudaStream_t s)
+         if(j.head==Head::draft16)turbo16<true><<<grid,128,0,s>>>(p);
+         else if(fixed)turbo16<false><<<grid,128,0,s>>>(p);
+         else turbo16<false,false><<<grid,128,0,s>>>(p);
++    }else if(j.m==32){
++        grid.z=1;
++        if(j.a.a)prefill32_n64<true,3><<<grid,128,0,s>>>(p);
++        else prefill32_n64<false,3><<<grid,128,0,s>>>(p);
+     }else if(j.m>16){
+         if(p.job.tile==32){
+             grid.z=j.m/32;
+diff --git c/engine/src/glimmer15/glimmer/kernels/linear_prefill.cuh w/engine/src/glimmer15/glimmer/kernels/linear_prefill.cuh
+index bbecace4a..d148f564d 100644
+--- c/engine/src/glimmer15/glimmer/kernels/linear_prefill.cuh
++++ w/engine/src/glimmer15/glimmer/kernels/linear_prefill.cuh
+@@ -5,9 +5,29 @@ template<bool I,int R> struct PrefillStage {
+     alignas(16) U a[R*(I?16:32)];
+     alignas(16) U b[R/8][64];
+ };
++template<bool I> struct PrefillStage32 {
++    alignas(16) U a[32*(I?16:32)];
++    alignas(16) U b[8][64];
++};
+ template<bool I> D int avec64(int r,int v){
+     return I?4*r+(v^((r/2)&3)):8*r+(v^(r&7));
+ }
++template<bool I> D void fetch32_n64(PrefillStage32<I>& s,const Job& j,Weight w,int base,int col){
++    constexpr int V=I?4:8;
++    int t=threadIdx.x;
++    #pragma unroll
++    for(int i=0;i<32*V;i+=128){
++        int r=(i+t)/V,v=t%V;
++        auto dst=s.a+4*avec64<I>(r,v);
++        int x=(blockIdx.z*32+r)*w.l.k+col;
++        if constexpr(I)copy16(dst,j.a.a+x+16*v,true);
++        else copy16(dst,j.x+x+8*v,true);
++    }
++    int tile=base+(j.swiglu?t/32:t/16);
++    auto b=(j.swiglu&&(t&16))?j.w[1].codes:w.codes;
++    bool ok=tile<w.l.tiles();
++    copy16(s.b[t/16]+4*(t%16),b+(ok?size_t(tile)*w.l.k*4:0)+4*col+16*(t%16),ok);
++}
+ template<bool I,int R> D void fetch64(PrefillStage<I,R>& s,const Job& j,Weight w,int base,int col){
+     constexpr int V=I?4:8;
+     constexpr int Threads=R==64?128:32;
+@@ -147,6 +167,105 @@ __global__ void prefill(Plan p){
+     }
+ }
+ 
++// 4-warp M32 x N64 CTA: 2x weight reuse across M32, half the accumulators (~64 regs),
++// eliminates 1-warp (33% occupancy) bottleneck on Suffix-32 rounds.
++template<bool I,int Stages>
++__global__ __launch_bounds__(128) void prefill32_n64(Plan p){
++    __shared__ PrefillStage32<I> pipe[Stages];
++    int block=blockIdx.x,wi=p.select(block);
++    const auto& job=p.job;
++    auto w=job.w[wi];
++    int k=w.l.k,G=w.l.groups(),phase=w.l.phase;
++    int warp=threadIdx.x/32,l=threadIdx.x%32,r=l/4,t=l%4;
++    int base=block*(job.swiglu?4:8),local=base+(warp%2)*(job.swiglu?2:4);
++    int row=16*(warp/2),m0=blockIdx.z*32+row+r;
++    int first=split_begin(G,job.split,blockIdx.y),last=split_begin(G,job.split,blockIdx.y+1);
++    int low=max(0,first*256-phase),high=min(k,last*256-phase);
++    if(job.quarters){
++        low=blockIdx.y*(k/job.split);high=low+k/job.split;
++    }
++    float acc[4][4]={};
++    using Dot=std::conditional_t<I,int,float>;
++    Dot dots[4][4]={};
++    #pragma unroll
++    for(int u=0;u<Stages-1;++u){
++        if(low+64*u<high)fetch32_n64(pipe[u],job,w,base,low+64*u);
++        asm volatile("cp.async.commit_group;":::"memory");
++    }
++    for(int col=low,stage=0;col<high;col+=64,stage=(stage+1)%Stages){
++        int ahead=col+64*(Stages-1);
++        if(ahead<high)fetch32_n64(pipe[(stage+Stages-1)%Stages],job,w,base,ahead);
++        asm volatile("cp.async.commit_group; cp.async.wait_group %0;"::"n"(Stages-1):"memory");
++        __syncthreads();
++        const auto& s=pipe[stage];
++        int g=(col+phase)/256;
++        #pragma unroll
++        for(int u=0;u<2;++u){
++            uint4 a{};
++            if constexpr(I)a=load_i8(s.a,row,u*2);
++            #pragma unroll
++            for(int j=0;j<4;++j){
++                U b=s.b[(warp%2)*4+j][u*32+l];
++                if constexpr(I){
++                    mma8(dots[j],a.x,a.y,a.z,a.w,b);
++                }else{
++                    int tile=local+(job.swiglu?j/2:j);
++                    auto meta=job.swiglu&&(j&1)?job.w[1].meta:w.meta;
++                    auto param=decode(meta[((tile<w.l.tiles()?tile:0)*G+g)*8+r]);
++                    #pragma unroll
++                    for(int d=0;d<2;++d){
++                        U q=b>>(16*d),b0=qpair(q,param),b1=qpair(q>>8,param);
++                        int v=u*4+d*2+t/2;
++                        int x=row+r;
++                        auto a0=((const uint2*)(s.a+4*avec64<false>(x,v)))[t%2];
++                        auto a1=((const uint2*)(s.a+4*avec64<false>(x+8,v)))[t%2];
++                        mma16(dots[j],a0,a1,b0,b1);
++                    }
++                }
++            }
++        }
++        if(I?((col+phase+64)%256==0||col+64==high):((col+64)%128==0)){
++            #pragma unroll
++            for(int j=0;j<4;++j){
++                int tile=local+(job.swiglu?j/2:j);
++                if(tile>=w.l.tiles())continue;
++                float2 v[2];
++                if constexpr(I){
++                    auto meta=job.swiglu&&(j&1)?job.w[1].meta:w.meta;
++                    v[0]=decode(meta[(tile*G+g)*8+2*t]);v[1]=decode(meta[(tile*G+g)*8+2*t+1]);
++                }
++                #pragma unroll
++                for(int z=0;z<4;++z){
++                    int m=m0+8*(z/2),n=tile*8+2*t+z%2;
++                    float x;
++                    if constexpr(I)x=term(dots[j][z],quant_sum(job,m,g,G,k),v[z%2]);
++                    else x=dots[j][z];
++                    if(I&&job.split>1&&!job.compact){
++                        if(n<w.l.n)partial(p,g+(job.swiglu?(j%2)*G:0),m,p.offset[wi]+n,x);
++                    }else acc[j][z]=__fadd_rn(acc[j][z],x);
++                    dots[j][z]=0;
++                }
++            }
++        }
++        __syncthreads();
++    }
++    if(I&&job.split>1&&!job.compact)return;
++    #pragma unroll
++    for(int z=0;z<4;++z){
++        int m=m0+8*(z/2);
++        float scale=I?float(job.a.scale[m]):1.f;
++        #pragma unroll
++        for(int j=0;j<4;++j){
++            int n=(local+(job.swiglu?j/2:j))*8+2*t+z%2;
++            if(n>=w.l.n)continue;
++            float x=acc[j][z];
++            if(job.split>1)partial(p,blockIdx.y+(job.swiglu?(j%2)*job.split:0),m,p.offset[wi]+n,x);
++            else if(!job.swiglu)p.store(m,p.offset[wi]+n,x*scale);
++            else if(j%2==0)p.store(m,n,swish(x*scale,acc[j^1][z]*scale,job.single_silu));
++        }
++    }
++}
++
+ // Aligned gs256 path. Each CTA owns a complete M64 x N64 output tile.
+ // Four K64 buffers leave one free while three copy groups are in flight.
+ // No split scratch and only one barrier per K64. For K4992 pad just
+diff --git c/engine/src/glimmer15/glimmer/kernels/norm_quant_sm86.cu w/engine/src/glimmer15/glimmer/kernels/norm_quant_sm86.cu
+index e73c9e9cb..624dec228 100644
+--- c/engine/src/glimmer15/glimmer/kernels/norm_quant_sm86.cu
++++ w/engine/src/glimmer15/glimmer/kernels/norm_quant_sm86.cu
+@@ -152,6 +152,69 @@ __global__ void activate(int width,const B *gate,const B *up,B *out,Quant z) {
+     }
+     emit(x,width,out,z,External);
+ }
++template<bool Ordered,bool Decode=false>
++__global__ void residual_norm_intervene(B *res,const B *branch,const B *post,const B *pre,
++                                        const float *pdir,float pscale,
++                                        const float *sdir,float sscale,
++                                        B *out,Quant z,bool final) {
++    B x[13],res0[13],after[13],before[13];
++    int i=threadIdx.x,r=blockIdx.x*H;
++    float sum=0;
++    #pragma unroll
++    for(int j=0;j<13;j++) {
++        int p=r+i+j*512;
++        x[j]=(Decode||branch)?branch[p]:res[p];
++        if constexpr(Decode){
++            res0[j]=res[p];
++            after[j]=B(float(post[i+j*512])+1.f);
++            before[j]=B(float(pre[i+j*512])+(final?0.f:1.f));
++        }
++        sum+=float(x[j])*float(x[j]);
++    }
++    if(Decode||branch) {
++        float inv=Ordered?ordered_rms(x,1e-8f):rms(sum,1e-8f);
++        #pragma unroll
++        for(int j=0;j<13;j++) {
++            int c=i+j*512;
++            B y=x[j];
++            if constexpr(Decode)y=B(float(x[j])*inv*float(after[j]));
++            else if(post)y=B(float(x[j])*inv*float(B(float(post[c])+1.f)));
++            x[j]=B(float(Decode?res0[j]:res[r+c])+float(y));
++        }
++    }
++    if(pdir) {
++        float v[13],dot=0;
++        #pragma unroll
++        for(int j=0;j<13;j++) {
++            v[j]=pdir[i+j*512];
++            dot=fmaf(float(x[j]),v[j],dot);
++        }
++        float factor=pscale*reduce<false>(dot);
++        #pragma unroll
++        for(int j=0;j<13;j++) x[j]=B(fmaf(-factor,v[j],float(x[j])));
++    }
++    if(sdir) {
++        #pragma unroll
++        for(int j=0;j<13;j++) x[j]=B(fmaf(sscale,sdir[i+j*512],float(x[j])));
++    }
++    sum=0;
++    #pragma unroll
++    for(int j=0;j<13;j++) {
++        res[r+i+j*512]=x[j];
++        sum+=float(x[j])*float(x[j]);
++    }
++    float inv=Ordered?ordered_rms(x,1e-5f):rms(sum,1e-5f);
++    #pragma unroll
++    for(int j=0;j<13;j++) {
++        int c=i+j*512;
++        float gain=1.f;
++        if constexpr(Decode)gain=float(before[j]);
++        else if(pre)gain=float(B(float(pre[c])+(final?0.f:1.f)));
++        x[j]=B(float(x[j])*inv*gain);
++    }
++    if constexpr(Decode)quant_row<H,512>(x,out,z);
++    else emit(x,H,out,z);
++}
+ // Elementwise form when no row maximum is needed.
+ template<bool Single> __global__ void silu_product(int count,const B* gate,const B* up,B* out){
+     int i=4*(blockIdx.x*128+threadIdx.x);
+@@ -172,12 +235,23 @@ void norm(int m,B *res,const B *branch,const B *post,const B *pre,B *out,
+     if(ordered)residual_norm<true><<<m,512,0,s>>>(res,branch,post,pre,out,z,final);
+     else if(out&&!z.a&&!z.amax&&pre&&(!branch||post))
+         float_norm<<<m,832,0,s>>>(res,branch,post,pre,out,final,Keep{});
+-    else if(m<=16&&branch&&post&&pre&&z.a&&!z.phase)
++    else if(m<=32&&branch&&post&&pre&&z.a&&!z.phase)
+         residual_norm<false,true><<<m,512,0,s>>>(res,branch,post,pre,out,z,final);
+     else residual_norm<false><<<m,512,0,s>>>(res,branch,post,pre,out,z,final);
+ }
++void norm_intervene(int m,B *res,const B *branch,const B *post,const B *pre,
++                    const float *pdir,float pscale,const float *sdir,float sscale,
++                    B *out,Quant z,bool final,cudaStream_t s) {
++    static const bool ordered=std::getenv("GLIMMER_STRICT_FP32")!=nullptr;
++    if(ordered)
++        residual_norm_intervene<true><<<m,512,0,s>>>(res,branch,post,pre,pdir,pscale,sdir,sscale,out,z,final);
++    else if(m<=32&&branch&&post&&pre&&z.a&&!z.phase)
++        residual_norm_intervene<false,true><<<m,512,0,s>>>(res,branch,post,pre,pdir,pscale,sdir,sscale,out,z,final);
++    else
++        residual_norm_intervene<false><<<m,512,0,s>>>(res,branch,post,pre,pdir,pscale,sdir,sscale,out,z,final);
++}
+ void quantize_local(int m,int w,const B *x,Quant z,cudaStream_t s) {
+-    if(m<=16&&w==19968&&z.a&&!z.phase){
++    if(m<=32&&w==19968&&z.a&&!z.phase){
+         local_ffn<<<m,1024,0,s>>>(x,z);
+         return;
+     }
+diff --git c/engine/src/glimmer15/glimmer/prefill/attention.cu w/engine/src/glimmer15/glimmer/prefill/attention.cu
+index 283f80051..db43ea52b 100644
+--- c/engine/src/glimmer15/glimmer/prefill/attention.cu
++++ w/engine/src/glimmer15/glimmer/prefill/attention.cu
+@@ -202,7 +202,8 @@ void prefill_attention(Cache c,int m,int chunk,Workspace& w,Quant z,cudaStream_t
+     if(!w.cursor)throw std::invalid_argument("wide prefill cursor");
+     // The 2176-position ring must hold both the preceding 2047 keys and
+     // the new rows until attention finishes. Global KV is not circular.
+-    int stride=c.global?m:128,n=splits(c,chunk);
++    const bool sparse_qsa = c.global && c.blk_ids != nullptr;
++    int stride=(c.global && !sparse_qsa)?m:128,n=splits(c,chunk);
+     auto pos=c.pos;
+     for(int i=0;i<m;i+=stride){
+         auto q=w.q+i*c.heads*128;
+@@ -212,11 +213,18 @@ void prefill_attention(Cache c,int m,int chunk,Workspace& w,Quant z,cudaStream_t
+         }
+         prepare(c,stride,q,w.k+i*c.kv()*128,w.v+i*c.kv()*128,st);
+         int off=i*c.heads*128;
+-        if(n>1024||(c.global&&!w.decoded_k)||std::getenv("GLIMMER_STRICT_FP32")){
+-            for(int j=0;j<stride;j+=128){
++        if(sparse_qsa){
++            auto sub=c;
++            sub.blk_ids=c.blk_ids+size_t(i/16)*c.blk_stride;
++            sub.blk_cnt=c.blk_cnt+(i/16);
++            attention(sub,stride,chunk,q,w.gate+off,w.x+off,w.partial,{},st);
++        }else if(n>1024||(c.global&&!w.decoded_k)||std::getenv("GLIMMER_STRICT_FP32")){
++            int gtile=c.global?(n>512?32:(n>256?64:128)):128;
++            for(int j=0;j<stride;j+=gtile){
++                int rows=std::min(gtile,stride-j);
+                 offset<<<1,1,0,st>>>(w.cursor,pos,i+j);
+                 auto sub=c;sub.pos=w.cursor;
+-                attention(sub,128,chunk,q+j*c.heads*128,w.gate+off+j*c.heads*128,
++                attention(sub,rows,chunk,q+j*c.heads*128,w.gate+off+j*c.heads*128,
+                           w.x+off+j*c.heads*128,w.partial,{},st);
+             }
+         }else{
+diff --git c/engine/src/glimmer15/glimmer/prefill/linear.cu w/engine/src/glimmer15/glimmer/prefill/linear.cu
+index f869332c9..309aa3960 100644
+--- c/engine/src/glimmer15/glimmer/prefill/linear.cu
++++ w/engine/src/glimmer15/glimmer/prefill/linear.cu
+@@ -58,6 +58,7 @@ struct Work {
+     int split,m;
+     bool quarters,single;
+     Weight v{},gate{};
++    B* y_quad[4]{};
+ };
+ D void store(const Work& p,int row,int n,float x) {
+     int z=row*p.w.l.n+n;
+@@ -131,12 +132,13 @@ __global__ void gemm(Work p){
+         // One grid for Q/K/V/gate. The tiny K and V projections alone
+         // cannot fill the machine, especially on a TP shard.
+         int q=p.w.l.n/N,k=p.u.l.n/N;
+-        int off=0;
+-        if(nblock>=q+2*k){off=q+2*k;p.w=p.gate;}
+-        else if(nblock>=q+k){off=q+k;p.w=p.v;}
+-        else if(nblock>=q){off=q;p.w=p.u;}
++        int off=0,which=0;
++        if(nblock>=q+2*k){off=q+2*k;p.w=p.gate;which=3;}
++        else if(nblock>=q+k){off=q+k;p.w=p.v;which=2;}
++        else if(nblock>=q){off=q;p.w=p.u;which=1;}
+         nblock-=off;
+-        p.temp+=off*N*p.m*p.split;
++        if(p.split==1)p.y=p.y_quad[which];
++        else p.temp+=off*N*p.m*p.split;
+     }
+     int base=nblock*(Pair?N/16:N/8),wr=(warp/(N/32))*32,wn=(warp%(N/32))*4;
+     int m0=mblock*R+wr+r;
+@@ -410,22 +412,25 @@ cudaError_t Linear::run(const Job& j,void* scratch,size_t bytes,cudaStream_t st,
+        (j.a.a&&j.split>1&&!j.compact))return blocks(j,scratch,bytes,st);
+     if(j.quarters&&j.w[0].l.k>=9984)
+         halves<<<j.m,128,0,st>>>(j.a,j.w[0].l.k,j.half_sums);
+-    if(method==Method::Exact&&j.count==4&&j.direct[0]&&j.a.a&&j.split==4&&impl->tile!=128){
++    if(method==Method::Exact&&j.count==4&&j.direct[0]&&j.a.a&&(j.split==1||j.split==4)&&impl->tile!=128){
+         int width=2*(j.w[0].l.n+j.w[1].l.n);
+-        if(size_t(width)*j.split*j.m*sizeof(float)>bytes)return cudaErrorInvalidValue;
+-        Work p{j.w[0],j.w[1],nullptr,j.a,nullptr,nullptr,(float*)scratch,nullptr,j.split,j.m,false,false,j.w[2],j.w[3]};
++        if(j.split>1&&size_t(width)*j.split*j.m*sizeof(float)>bytes)return cudaErrorInvalidValue;
++        Work p{j.w[0],j.w[1],nullptr,j.a,nullptr,nullptr,(float*)scratch,nullptr,j.split,j.m,false,false,j.w[2],j.w[3],
++               {j.direct[0],j.direct[1],j.direct[2],j.direct[3]}};
+         gemm<64,64,false,true,false,true><<<dim3(j.m/64,j.split,width/64),128,0,st>>>(p);
+-        for(int i=0;i<4;i++){
+-            p.w=j.w[i];p.y=j.direct[i];
+-            finish<true><<<dim3((p.w.l.n+255)/256,p.m),256,0,st>>>(p);
+-            p.temp+=p.w.l.n*p.m*p.split;
++        if(j.split>1){
++            for(int i=0;i<4;i++){
++                p.w=j.w[i];p.y=j.direct[i];
++                finish<true><<<dim3((p.w.l.n+255)/256,p.m),256,0,st>>>(p);
++                p.temp+=p.w.l.n*p.m*p.split;
++            }
+         }
+         return cudaGetLastError();
+     }
+     for(int i=0;i<(j.swiglu?1:j.count);i++){
+         Work p{j.w[i],j.w[1],j.x,j.a,j.direct[i]?j.direct[i]:j.rounded,j.out,(float*)scratch,
+                j.half_sums,j.split,j.m,j.quarters,j.single_silu};
+-        if(p.w.l.n%128||p.w.l.k%128||size_t(p.split)*j.m*p.w.l.n*4>bytes)return cudaErrorInvalidValue;
++        if(p.w.l.n%128||p.w.l.k%128||(p.split>1&&size_t(p.split)*j.m*p.w.l.n*4>bytes))return cudaErrorInvalidValue;
+         if(method==Method::Exact){
+             bool join=impl->tile==32||(impl->tile==0&&!draft&&p.w.l.k<=4096&&p.w.l.n==6656&&j.split>1);
+             if(join&&!j.swiglu){
+diff --git c/engine/src/glimmer15/glimmer/target/target_engine.cu w/engine/src/glimmer15/glimmer/target/target_engine.cu
+index 7967f3499..e8685d189 100644
+--- c/engine/src/glimmer15/glimmer/target/target_engine.cu
++++ w/engine/src/glimmer15/glimmer/target/target_engine.cu
+@@ -23,7 +23,7 @@ __global__ void advance(State *s,int k,const int *ptr,bool discard) {
+     s->pending=0;
+ }
+ void begin(State *s,int m,int cap,cudaStream_t stream) {
+-    if(m<1 || (m>16&&m!=64&&m!=128&&m!=256&&m!=512) || cap<m || cap>1048576) throw std::invalid_argument("shadow geometry");
++    if(m<1 || (m>32&&m!=64&&m!=128&&m!=256&&m!=512) || cap<m || cap>1048576) throw std::invalid_argument("shadow geometry");
+     start<<<1,1,0,stream>>>(s,m,cap);
+ }
+ void finish(State *s,int k,const int *ptr,bool discard,cudaStream_t stream) {
+@@ -39,25 +39,33 @@ Engine::Engine(Config cfg,Workspace buffers,Linear &l):c(cfg),w(buffers),linear(
+ }
+ // SUM and the residual update are complete on every rank. Replace the
+ // following RMSNorm and its quantized input locally, before copying taps.
+-__global__ void project_row(B* res,const float* direction,float scale,
+-                            const B* gain,B* out,Quant z,bool final) {
++__global__ void intervene_row(B* res,const float* proj_dir,float proj_scale,
++                              const float* steer_dir,float steer_scale,
++                              const B* gain,B* out,Quant z,bool final) {
+     constexpr int n=hidden/512;
+     B x[n];
+-    float v[n],dot=0;
+     int t=threadIdx.x;
+     B* row=res+blockIdx.x*hidden;
+     #pragma unroll
+-    for(int j=0;j<n;j++){
+-        int k=t+j*512;
+-        x[j]=row[k];
+-        v[j]=direction[k];
+-        dot=fmaf(float(x[j]),v[j],dot);
++    for(int j=0;j<n;j++) x[j]=row[t+j*512];
++    if(proj_dir) {
++        float v[n],dot=0;
++        #pragma unroll
++        for(int j=0;j<n;j++){
++            v[j]=proj_dir[t+j*512];
++            dot=fmaf(float(x[j]),v[j],dot);
++        }
++        float factor=proj_scale*reduce<false>(dot);
++        #pragma unroll
++        for(int j=0;j<n;j++) x[j]=B(fmaf(-factor,v[j],float(x[j])));
++    }
++    if(steer_dir) {
++        #pragma unroll
++        for(int j=0;j<n;j++) x[j]=B(fmaf(steer_scale,steer_dir[t+j*512],float(x[j])));
+     }
+-    float factor=scale*reduce<false>(dot);
+     float sum=0;
+     #pragma unroll
+     for(int j=0;j<n;j++){
+-        x[j]=B(fmaf(-factor,v[j],float(x[j])));
+         row[t+j*512]=x[j];
+         sum+=float(x[j])*float(x[j]);
+     }
+@@ -69,7 +77,84 @@ __global__ void project_row(B* res,const float* direction,float scale,
+     }
+     emit(x,hidden,out,z);
+ }
++__global__ void add_engram_l1_gated_norm(B* res,const __half* __restrict__ qk,
++                                         const float* __restrict__ s_buf,const B* __restrict__ v_buf,
++                                         float alpha,float tau,float bias,int rank,
++                                         const B* gain,B* out,Quant z,bool final) {
++    constexpr int n=hidden/512;
++    const int r=blockIdx.x;
++    const int t=threadIdx.x;
++    const float* srow=s_buf+size_t(r)*rank;
++    __shared__ float ss[64];
++    __shared__ float s_abs_red;
++    if(t<rank) ss[t]=srow[t];
++    __syncthreads();
++    if(t==0){
++        float a=0.f;
++        for(int k=0;k<rank;++k) a+=fabsf(ss[k]);
++        s_abs_red=a;
++    }
++    __syncthreads();
++    if(s_abs_red<=0.f) return;
++
++    B x[n];
++    B* row=res+size_t(r)*hidden;
++    float sum_sq=0.f;
++    #pragma unroll
++    for(int j=0;j<n;++j){
++        float xv=float(row[t+j*512]);
++        x[j]=B(xv);
++        sum_sq=fmaf(xv,xv,sum_sq);
++    }
++    float inv_h=rsqrtf(reduce<false>(sum_sq)/float(hidden)+1e-6f);
++
++    float q_comb[n]={};
++    for(int k=0;k<rank;++k){
++        float sk=ss[k];
++        if(sk!=0.f){
++            const __half* qrow=qk+size_t(k)*hidden;
++            #pragma unroll
++            for(int j=0;j<n;++j) q_comb[j]=fmaf(sk,__half2float(qrow[t+j*512]),q_comb[j]);
++        }
++    }
++    float dot_p=0.f;
++    #pragma unroll
++    for(int j=0;j<n;++j) dot_p=fmaf(float(x[j])*inv_h,q_comb[j],dot_p);
++    float dot=reduce<false>(dot_p)*rsqrtf(float(rank));
++
++    float zval=dot+bias;
++    float mag=sqrtf(fabsf(zval)+1e-6f);
++    float sig=1.f/(1.f+expf(zval>=0.f?-mag:mag));
++    float g=(sig>tau)?(sig-tau):0.f;
++    if(g<=0.f) return;
++
++    const B* vrow=v_buf+size_t(r)*hidden;
++    float ag=alpha*g;
++    float sum2=0.f;
++    #pragma unroll
++    for(int j=0;j<n;++j){
++        float v=fmaf(ag,float(vrow[t+j*512]),float(x[j]));
++        x[j]=B(v);
++        row[t+j*512]=x[j];
++        sum2=fmaf(float(x[j]),float(x[j]),sum2);
++    }
++    float inv=1.f/sqrtf(reduce<false>(sum2)/float(hidden)+1e-5f);
++    #pragma unroll
++    for(int j=0;j<n;++j){
++        float gn=float(B(float(gain[t+j*512])+(final?0.f:1.f)));
++        x[j]=B(float(x[j])*inv*gn);
++    }
++    emit(x,hidden,out,z);
++}
++__global__ void accum_cvec_res(const B* res,float* acc,int start_row,int n_rows,float sign) {
++    int col=blockIdx.x*512+threadIdx.x;
++    float sum=0.f;
++    for(int r=0;r<n_rows;++r)
++        sum+=float(res[size_t(start_row+r)*hidden+col]);
++    acc[col]+=sign*sum;
++}
+ void Engine::shadow(int m,cudaStream_t s,bool output) {
++    last_shadow_rows=m;
+     begin(w.state,m,c.bucket,s);
+     w.z.phase=0;
+     Quant none{};
+@@ -84,21 +169,39 @@ void Engine::shadow(int m,cudaStream_t s,bool output) {
+         auto a=c.layers[i];
+         Cache kv{w.keys[i],w.values[i],&w.state->pos,c.bucket,c.heads,i%4==3,&w.state->error,w.wide_kv,w.cells};
+         kv.fine=w.fine;
++        const bool use_qsa = kv.global && !w.split8 && c.qsa.enabled && w.qsa_state != nullptr;
++        if(use_qsa){
++            const int gl = i >> 2;
++            const Quant qz = (c.no_quant || (c.no_row_quant && !(c.wide_a8 && m > 128))) ? none : w.z;
++            qsa_project_k(c.qsa.layers[gl], *w.qsa_state, gl, m, w.x, qz, s);
++            if(c.bucket > c.qsa.dense_thresh){
++                qsa_select(c.qsa, *w.qsa_state, gl, m, c.bucket, &w.state->pos, w.x, qz, s);
++                kv.blk_ids = w.qsa_state->blk_ids;
++                kv.blk_cnt = w.qsa_state->blk_cnt;
++                kv.blk_stride = w.qsa_state->blk_stride;
++            }
++        }
+         linear.project(Op::qkvg,i,m,hidden,w,s);
+         linear.mark("attn");
+         bool tp=c.heads<32;
+         Quant local{};
+         local.amax=w.z.amax;
+         Quant z=no_row?none:(tp?local:w.z);
++        const int lchunk = !kv.global
++            ? std::min(c.chunk, 256)
++            : (use_qsa && kv.bucket > c.qsa.dense_thresh
++                ? (kv.bucket > 65536 ? 512 : 256)
++                : (kv.bucket > 262144 ? c.chunk
++                   : (kv.bucket > 65536 ? std::min(c.chunk, 512) : std::min(c.chunk, 256))));
+         bool stop=w.split8&&!output&&i==51;
+         if(w.split8)
+             attention8({w.keys[i],kv.pos,kv.error,c.heads,c.bucket,kv.global?w.split8:256,kv.global,w.packed&&kv.global},
+                        m,w.q,w.k,w.v,w.gate,stop?nullptr:w.x,reinterpret_cast<Mean*>(w.partial),w.cells,s,
+                        [&](const Means& p){return linear.gather(m,w,p,s);});
+-        else if(m>128)prefill_attention(kv,m,c.chunk,w,z,s);
++        else if(m>128)prefill_attention(kv,m,lchunk,w,z,s);
+         else{
+             prepare(kv,m,w.q,w.k,w.v,s);
+-            attention(kv,m,c.chunk,w.q,w.gate,w.x,w.partial,z,s);
++            attention(kv,m,lchunk,w.q,w.gate,w.x,w.partial,z,s);
+         }
+         linear.mark("verify");
+         if(stop)return;
+@@ -125,11 +228,35 @@ void Engine::shadow(int m,cudaStream_t s,bool output) {
+         w.z.phase=0;
+         bool last=i==51;
+         const B* gain=last?c.final:c.layers[i+1].input;
+-        normalize(Op::down,a.post_ffn,gain,last);
+         // Layer zero has no vector. direction.1 follows block index 1.
+-        if(c.directions && i>=c.first && i<=c.last)
+-            project_row<<<m,512,0,s>>>(w.res,c.directions+(i-1)*hidden,c.scale,
+-                                       gain,w.x,c.no_quant?none:w.z,last);
++        const float* pdir=(c.directions && i>=c.first && i<=c.last)?(c.directions+(i-1)*hidden):nullptr;
++        const float* sdir=(c.steer_directions && i>=c.steer_first && i<=c.steer_last)?(c.steer_directions+(i-1)*hidden):nullptr;
++        if(pdir || sdir) {
++            auto q=c.no_quant?none:w.z;
++            if(!linear.sum_norm(Op::down,m,w,a.post_ffn,gain,q,last,s)) {
++                norm_intervene(m,w.res,w.branch,a.post_ffn,gain,
++                               pdir,c.scale,sdir,c.steer_scale,w.x,q,last,s);
++            } else {
++                intervene_row<<<m,512,0,s>>>(w.res,pdir,c.scale,sdir,c.steer_scale,
++                                             gain,w.x,q,last);
++            }
++        } else {
++            normalize(Op::down,a.post_ffn,gain,last);
++        }
++        if(i==0 && c.l1_tap_out) {
++            auto e=cudaMemcpyAsync(c.l1_tap_out,w.res,size_t(m)*hidden*sizeof(B),
++                                   cudaMemcpyDeviceToDevice,s);
++            if(e!=cudaSuccess) throw std::runtime_error(cudaGetErrorString(e));
++        }
++        if(i==0 && c.engram_l1_qk && c.engram_l1_s && c.engram_l1_v && c.engram_l1_alpha!=0.f) {
++            add_engram_l1_gated_norm<<<m,512,0,s>>>(w.res,c.engram_l1_qk,c.engram_l1_s,c.engram_l1_v,
++                                                     c.engram_l1_alpha,c.engram_l1_tau,c.engram_l1_bias,
++                                                     c.engram_l1_rank,gain,w.x,c.no_quant?none:w.z,last);
++        }
++        if(c.cvec_acc && c.cvec_rows>0 && i>=1 && i<=51) {
++            accum_cvec_res<<<hidden/512,512,0,s>>>(w.res,c.cvec_acc+size_t(i-1)*hidden,
++                                                   c.cvec_start_row,c.cvec_rows,c.cvec_sign);
++        }
+         if(i%12==1) {
+             auto e=cudaMemcpyAsync(w.taps+(i/12)*(m>16?m:16)*hidden,w.res,m*hidden*sizeof(B),
+                                    cudaMemcpyDeviceToDevice,s);
+@@ -138,7 +265,15 @@ void Engine::shadow(int m,cudaStream_t s,bool output) {
+     }
+     linear.project(Op::head,52,m,hidden,w,s);
+ }
+-void Engine::commit(const int *k,cudaStream_t s) {finish(w.state,0,k,false,s);}
+-void Engine::commit(int k,cudaStream_t s) {finish(w.state,k,nullptr,false,s);}
++void Engine::commit(const int *k,cudaStream_t s) {
++    if(c.qsa.enabled && w.qsa_state)
++        qsa_commit_flush(c.qsa, *w.qsa_state, last_shadow_rows, &w.state->pos, 0, k, s);
++    finish(w.state,0,k,false,s);
++}
++void Engine::commit(int k,cudaStream_t s) {
++    if(c.qsa.enabled && w.qsa_state)
++        qsa_commit_flush(c.qsa, *w.qsa_state, last_shadow_rows, &w.state->pos, k, nullptr, s);
++    finish(w.state,k,nullptr,false,s);
++}
+ void Engine::rollback(cudaStream_t s) {finish(w.state,0,nullptr,true,s);}
+ }
+diff --git c/engine/src/glimmer15/glimmer/target/target_engine.hpp w/engine/src/glimmer15/glimmer/target/target_engine.hpp
+index 6aebd5eaf..46dd56942 100644
+--- c/engine/src/glimmer15/glimmer/target/target_engine.hpp
++++ w/engine/src/glimmer15/glimmer/target/target_engine.hpp
+@@ -1,6 +1,8 @@
+ #pragma once
+ #include <stdexcept>
++#include "glimmer/kernels/attn_prep.cuh"
+ #include "glimmer/kernels/attn_int8.cuh"
++#include "glimmer/kernels/qsa_sm86.cuh"
+ 
+ namespace glimmer::target {
+ constexpr int hidden=6656;
+@@ -12,6 +14,21 @@ struct Config {
+     const float* directions=nullptr;
+     float scale=1;
+     int first=1,last=51;
++    const float* steer_directions=nullptr;
++    float steer_scale=0;
++    int steer_first=1,steer_last=51;
++    const __half* engram_l1_qk=nullptr;
++    const float* engram_l1_s=nullptr;
++    const B* engram_l1_v=nullptr;
++    float engram_l1_alpha=0.f;
++    float engram_l1_tau=0.05f;
++    float engram_l1_bias=-10.f;
++    int engram_l1_rank=64;
++    B* l1_tap_out=nullptr;
++    float *cvec_acc=nullptr;
++    int cvec_start_row=0,cvec_rows=0;
++    float cvec_sign=0.f;
++    QsaConfig qsa{};
+     bool no_row_quant=false,no_quant=false,fused=false,wide_a8=false;
+ };
+ // State starts zeroed, or pos set to valid committed prefix length. Sticky
+@@ -37,6 +54,7 @@ struct Workspace {
+     int cells=0; // records in partial if smaller than that, see attn_waves.cuh
+     int split8=0; // positions per split of global 8-bit attention, 0 for the BF16 kernels
+     bool packed=false; // with split8, 4-bit global keys and values
++    QsaState *qsa_state=nullptr;
+ };
+ enum class Op { qkvg,o,gate_up,down,head };
+ // Adapter enqueues only. Input x,z are compact [rows,width]. Write BF16 Q,K,V,
+@@ -58,8 +76,16 @@ class Engine {
+     Config c;
+     Workspace w;
+     Linear &linear;
++    int last_shadow_rows=0;
+ public:
+     Engine(Config,Workspace,Linear&); // initialize outside capture
++    void set_cvec_capture(float *acc,int start,int rows,float sign){
++        c.cvec_acc=acc;c.cvec_start_row=start;c.cvec_rows=rows;c.cvec_sign=sign;
++    }
++    void set_l1_tap_capture(B *dst){c.l1_tap_out=dst;}
++    void set_engram_active(const float *s_ptr,const B *v_ptr,float alpha){
++        c.engram_l1_s=s_ptr;c.engram_l1_v=v_ptr;c.engram_l1_alpha=alpha;
++    }
+     // Caller supplies normalized embeddings in res. One shadow at a time.
+     // Without output, 8-bit attention stops at the last keys and values:
+     // taps are complete, but res and x are not, and there is no head.
+diff --git c/engine/src/glimmer15/glimmer_serve.py w/engine/src/glimmer15/glimmer_serve.py
+index 69427849e..58fff57af 100644
+--- c/engine/src/glimmer15/glimmer_serve.py
++++ w/engine/src/glimmer15/glimmer_serve.py
+@@ -6,10 +6,11 @@ import re
+ import signal
+ import subprocess
+ import sys
++import threading
+ import time
+ import uuid
+ from datetime import datetime, timezone
+-from http.server import BaseHTTPRequestHandler, HTTPServer
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from pathlib import Path
+ 
+ from jinja2.sandbox import ImmutableSandboxedEnvironment
+@@ -64,13 +65,32 @@ class Runner:
+         self.args = args
+         self.format = ChatFormat(args.model_dir)
+         self.vision = None
++        self.total_prompt_tokens = 0
++        self.total_completion_tokens = 0
++        self.last_tok_s = 0.0
++        self.total_rounds = 0
++        self.total_draft_tokens = 0
++        self.total_accepted_tokens = 0
++        self.last_tau = 0.0
++        self.active_requests = 0
++        self.spec_invariant_failures = 0
++        self.rattle_energy_checks = 0
++        self.rattle_energy_vetoes = 0
++        self.suffix16_rounds = 0
++        self.suffix32_rounds = 0
++        self.live_tokens_in_flight = 0
++        self.live_tok_s = 0.0
++        self._lock = threading.Lock()
+         cmd = [str(args.runner.resolve()), str(args.model_dir), "--serve-stdio",
+                "--gpus", str(args.gpus), "--capacity", str(args.capacity)]
+         if getattr(args, "gpu_embed", False):
+             cmd.append("--gpu-embed")
+         if getattr(args, "no_draft", False):
+             cmd.append("--no-draft")
+-        for flag in ("cvec", "cvec_scale", "cvec_layers", "gguf", "draft_gguf", "kv_type", "vram_budget"):
++        for flag in ("cvec", "cvec_scale", "cvec_layers", "steer_cvec", "steer_scale", "steer_layers",
++                     "qsa_dir", "qsa_topk", "qsa_pin_recent", "qsa_dense_thresh",
++                     "ds41_engram", "ds41_engram_proj", "ds41_engram_alpha", "ds41_engram_tau", "ds41_engram_shuffle",
++                     "gguf", "draft_gguf", "kv_type", "vram_budget"):
+             value = getattr(args, flag, None)
+             if value is not None:
+                 cmd.extend(["--" + flag.replace("_", "-"), str(value)])
+@@ -109,8 +129,9 @@ class Runner:
+     def complete(self, request, send=None):
+         if not isinstance(request, dict):
+             fail("expected a JSON object")
+-        if request.get("model", MODEL) != MODEL:
+-            fail("unknown model")
++        req_model = request.get("model", self.args.model_id)
++        if not isinstance(req_model, str) or not req_model.strip():
++            fail("invalid model")
+         if request.get("n", 1) != 1 or request.get("response_format"):
+             fail("expected one completion without response_format")
+         stream = request.get("stream", False)
+@@ -124,8 +145,8 @@ class Runner:
+         if stream and send is None:
+             fail("stream requires an event sink")
+         limit = request.get("max_completion_tokens", request.get("max_tokens", self.args.max_tokens))
+-        if type(limit) is not int or not 1 <= limit <= 16384:
+-            fail("max_tokens must be an integer in [1,16384]")
++        if type(limit) is not int or not 1 <= limit <= self.args.capacity:
++            fail(f"max_tokens must be an integer in [1,{self.args.capacity}]")
+         policy = Policy(request)
+         effort = request.get("reasoning_effort", self.args.reasoning_effort)
+         urls = []
+@@ -136,7 +157,10 @@ class Runner:
+                 self.vision = Vision(self.args.model_dir, self.args.vision_device)
+             ids, images = self.vision.prepare(ids, urls, self.format.tok)
+         if len(ids) + limit + 16 > self.args.capacity:
+-            fail("prompt and output exceed capacity minus 16 reserved tokens")
++            avail = self.args.capacity - len(ids) - 16
++            if avail < 1:
++                fail("prompt exceeds capacity minus 17 reserved tokens")
++            limit = avail
+         params = {k: request[k] for k in ("temperature", "top_k", "top_p", "min_p", "seed")
+                   if request.get(k) is not None}
+         if "seed" in params and (type(params["seed"]) is not int or
+@@ -145,7 +169,7 @@ class Runner:
+         feedback = bool(policy.stops)
+         params.update(ids=ids, max_tokens=limit, stream=stream or feedback,
+                       feedback=feedback, reuse=request.get("prefix_cache", True))
+-        meta = dict(id="chatcmpl-" + uuid.uuid4().hex, created=int(time.time()), model=MODEL)
++        meta = dict(id="chatcmpl-" + uuid.uuid4().hex, created=int(time.time()), model=self.args.model_id)
+ 
+         def chunk(delta, finish=None):
+             if stream:
+@@ -159,31 +183,50 @@ class Runner:
+             payload, vision_stats = self.vision.features(images)
+             if len(payload) != params["image_rows"] * 6656 * 2:
+                 raise RuntimeError("unexpected image embedding size")
+-        self.proc.stdin.write(json.dumps(params, allow_nan=False) + "\n")
+-        row = self.read()
+-        if "error" in row:
+-            fail(row["error"])
+-        if urls:
+-            if row.get("image_bytes") != len(payload):
+-                raise RuntimeError("incompatible image protocol")
+-            self.proc.stdin.buffer.write(payload)
+-            self.proc.stdin.buffer.flush()
+-            row = self.read()
+-        # Always drain the current response on disconnect or malformed output.
+-        # A subsequent client must never consume the previous turn's IDs.
+-        try:
+-            chunk({"role": "assistant"})
+-            while "delta" in row:
+-                text = "".join(decoder.step(self.format.tok, i) or "" for i in row["delta"])
+-                channels.feed(text)
+-                if feedback:
+-                    self.proc.stdin.write("stop\n" if channels.stopped else "next\n")
+-                row = self.read()
+-        finally:
+-            while "delta" in row and self.proc.poll() is None:
+-                if feedback:
+-                    self.proc.stdin.write("stop\n")
++        with self._lock:
++            self.active_requests += 1
++            self.live_tokens_in_flight = 0
++            self.live_tok_s = 0.0
++            decode_t0 = 0.0
++            try:
++                self.proc.stdin.write(json.dumps(params, allow_nan=False) + "\n")
+                 row = self.read()
++                if "error" in row:
++                    fail(row["error"])
++                if urls:
++                    if row.get("image_bytes") != len(payload):
++                        raise RuntimeError("incompatible image protocol")
++                    self.proc.stdin.buffer.write(payload)
++                    self.proc.stdin.buffer.flush()
++                    row = self.read()
++                # Always drain the current response on disconnect or malformed output.
++                # A subsequent client must never consume the previous turn's IDs.
++                try:
++                    chunk({"role": "assistant"})
++                    while "delta" in row:
++                        delta_ids = row["delta"]
++                        if delta_ids:
++                            now_t = time.perf_counter()
++                            if decode_t0 == 0.0:
++                                decode_t0 = now_t
++                            self.live_tokens_in_flight += len(delta_ids)
++                            dt = now_t - decode_t0
++                            if dt > 0.05:
++                                self.live_tok_s = self.live_tokens_in_flight / dt
++                        text = "".join(decoder.step(self.format.tok, i) or "" for i in delta_ids)
++                        channels.feed(text)
++                        if feedback:
++                            self.proc.stdin.write("stop\n" if channels.stopped else "next\n")
++                        row = self.read()
++                finally:
++                    while "delta" in row and self.proc.poll() is None:
++                        if feedback:
++                            self.proc.stdin.write("stop\n")
++                        row = self.read()
++            finally:
++                self.active_requests = max(0, self.active_requests - 1)
++                self.live_tokens_in_flight = 0
++                self.live_tok_s = 0.0
+         output = row.pop("ids")
+         if not params["stream"]:
+             channels.feed(self.format.tok.decode(output, skip_special_tokens=False))
+@@ -192,6 +235,23 @@ class Runner:
+                      total_tokens=len(ids) + len(output),
+                      prompt_tokens_details=dict(cached_tokens=row["cached_tokens"]))
+         row["prefill_ms"] = row["pp_s"] * 1000
++        row.setdefault("predicted_per_second", row.get("tok_s", 0.0))
++        if row.get("pp_s", 0) > 0:
++            row.setdefault("prompt_per_second", (len(ids) - row.get("cached_tokens", 0)) / row["pp_s"])
++        self.total_prompt_tokens += len(ids)
++        self.total_completion_tokens += len(output)
++        if row.get("tok_s"):
++            self.last_tok_s = float(row["tok_s"])
++        rounds = int(row.get("rounds") or 0)
++        if rounds > 0:
++            self.total_rounds += rounds
++            self.total_draft_tokens += rounds * 15
++            self.total_accepted_tokens += max(0, (len(output) - 1) - rounds)
++            self.last_tau = float(row.get("tau") or 0.0)
++        self.rattle_energy_checks += int(row.get("rattle_energy_checks") or 0)
++        self.rattle_energy_vetoes += int(row.get("rattle_energy_vetoes") or 0)
++        self.suffix16_rounds += int(row.get("suffix16_rounds") or 0)
++        self.suffix32_rounds += int(row.get("suffix32_rounds") or 0)
+         if urls:
+             row.update(vision_stats)
+         if stream:
+@@ -214,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
+ 
+     def setup(self):
+         super().setup()
+-        self.connection.settimeout(30)
++        self.connection.settimeout(600)
+ 
+     def reply(self, status, body):
+         data = json.dumps(body, ensure_ascii=False).encode()
+@@ -233,7 +293,30 @@ class Handler(BaseHTTPRequestHandler):
+             self.reply(200 if ok else 503, {"status": "ok" if ok else "offline"})
+         elif self.path == "/v1/models":
+             self.reply(200, dict(object="list", data=[
+-                dict(id=MODEL, object="model", created=0, owned_by="local")]))
++                dict(id=self.server.runner.args.model_id, object="model", created=0, owned_by="local")]))
++        elif self.path == "/metrics":
++            r = self.server.runner
++            pred_tok_s = r.live_tok_s if (r.active_requests > 0 and r.live_tok_s > 0.0) else r.last_tok_s
++            body = (
++                f"llamacpp:prompt_tokens_total {r.total_prompt_tokens}\n"
++                f"llamacpp:tokens_predicted_total {r.total_completion_tokens + r.live_tokens_in_flight}\n"
++                f"llamacpp:predicted_tokens_seconds {pred_tok_s:.2f}\n"
++                f"llamacpp:requests_processing {r.active_requests}\n"
++                f"llamacpp:spec_decode_num_drafts_total {r.total_rounds}\n"
++                f"llamacpp:spec_decode_num_draft_tokens_total {r.total_draft_tokens}\n"
++                f"llamacpp:spec_decode_num_accepted_tokens_total {r.total_accepted_tokens}\n"
++                f"llamacpp:spec_decode_tau {r.last_tau:.3f}\n"
++                f"glimmer_spec_invariant_failures_total {r.spec_invariant_failures}\n"
++                f"glimmer_rattle_energy_checks_total {r.rattle_energy_checks}\n"
++                f"glimmer_rattle_energy_ascent_vetoes_total {r.rattle_energy_vetoes}\n"
++                f"glimmer_suffix16_rounds_total {r.suffix16_rounds}\n"
++                f"glimmer_suffix32_rounds_total {r.suffix32_rounds}\n"
++            ).encode()
++            self.send_response(200)
++            self.send_header("Content-Type", "text/plain; version=0.0.4")
++            self.send_header("Content-Length", str(len(body)))
++            self.end_headers()
++            self.wfile.write(body)
+         else:
+             self.error(404, "unknown endpoint")
+ 
+@@ -301,6 +384,11 @@ def chat(runner, prompt):
+         history.append(dict(role="assistant", content=answer))
+ 
+ 
++class GlimmerHTTPServer(ThreadingHTTPServer):
++    daemon_threads = True
++    allow_reuse_address = True
++
++
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("command", choices=("chat", "serve"))
+@@ -315,11 +403,24 @@ def main():
+     parser.add_argument("--gpus", type=int, choices=(1, 2, 4), default=1)
+     parser.add_argument("--vision-device", choices=("auto", "gpu", "cpu"), default="auto")
+     parser.add_argument("--capacity", "--max-context", "--max-ctx", type=int, default=12288)
+-    parser.add_argument("--max-tokens", type=int, default=2048)
+-    parser.add_argument("--reasoning-effort", choices=EFFORTS, default="low")
++    parser.add_argument("--max-tokens", type=int, default=131072)
++    parser.add_argument("--reasoning-effort", choices=EFFORTS, default="high")
++    parser.add_argument("--model-id", default=MODEL)
+     parser.add_argument("--cvec", type=Path)
+     parser.add_argument("--cvec-scale", type=float)
+     parser.add_argument("--cvec-layers")
++    parser.add_argument("--steer-cvec", type=Path)
++    parser.add_argument("--steer-scale", type=float)
++    parser.add_argument("--steer-layers")
++    parser.add_argument("--qsa-dir", type=Path)
++    parser.add_argument("--qsa-topk", type=int)
++    parser.add_argument("--qsa-pin-recent", type=int)
++    parser.add_argument("--qsa-dense-thresh", type=int)
++    parser.add_argument("--ds41-engram", type=Path)
++    parser.add_argument("--ds41-engram-proj", type=Path)
++    parser.add_argument("--ds41-engram-alpha", type=float)
++    parser.add_argument("--ds41-engram-tau", type=float)
++    parser.add_argument("--ds41-engram-shuffle", type=int)
+     parser.add_argument("--prompt")
+     parser.add_argument("--host", default="127.0.0.1")
+     parser.add_argument("--port", type=int, default=18000)
+@@ -330,7 +431,7 @@ def main():
+         if args.command == "chat":
+             chat(runner, args.prompt)
+         else:
+-            with HTTPServer((args.host, args.port), Handler) as server:
++            with GlimmerHTTPServer((args.host, args.port), Handler) as server:
+                 server.runner = runner
+                 print(f"Serving on {server.server_address}", file=sys.stderr, flush=True)
+                 server.serve_forever()
+diff --git c/engine/src/glimmer15/runner/glimmer_runner.cu w/engine/src/glimmer15/runner/glimmer_runner.cu
+index c864a1d5e..32ebd945a 100644
+--- c/engine/src/glimmer15/runner/glimmer_runner.cu
++++ w/engine/src/glimmer15/runner/glimmer_runner.cu
+@@ -13,6 +13,7 @@
+ #endif
+ #include "control.hpp"
+ #include "request.hpp"
++#include "../../../../common/yeng1_sidecar.hpp"
+ #include <iostream>
+ #include <cstring>
+ #include <algorithm>
+@@ -21,11 +22,13 @@
+ #include <fstream>
+ #include <memory>
+ #include <map>
++#include <unordered_map>
+ #include <vector>
+ #include <string>
+ #include <cmath>
+ #include <climits>
+ #include <omp.h>
++#include <mma.h>
+ #include <exception>
+ #include <cstdlib>
+ 
+@@ -50,6 +53,82 @@ void require(bool ok,string why){if(!ok)throw std::runtime_error(why);}
+ double now(){return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+ int env(const char* key,int fallback){return getenv(key)?std::stoi(getenv(key)):fallback;}
+ 
++namespace wmma = nvcuda::wmma;
++template<bool WriteBF16>
++__global__ void k_engram_wmma_gemm(
++    const __half* __restrict__ A,
++    const __half* __restrict__ B_mat,
++    const int* __restrict__ row_idx,
++    const float* __restrict__ inv_e,
++    float* __restrict__ out_f32,
++    B* __restrict__ out_bf16,
++    int n_act, int K, int N)
++{
++    const int bm = blockIdx.y * 16;
++    const int bn = blockIdx.x * 64;
++    const int tid = threadIdx.x;
++    const int warp_id = tid >> 5;
++    const int lane = tid & 31;
++
++    __shared__ union {
++        struct {
++            __half a[16][40];
++            __half b[32][72];
++        } ab;
++        float cs[4][256];
++    } sh;
++
++    wmma::fragment<wmma::accumulator, 16, 16, 16, float> c_frag;
++    wmma::fill_fragment(c_frag, 0.f);
++
++    for (int k = 0; k < K; k += 32) {
++        if (tid < 64) {
++            const int r = tid >> 2;
++            const int c8 = (tid & 3) << 3;
++            const int4 v = *reinterpret_cast<const int4*>(&A[size_t(bm + r) * K + k + c8]);
++            *reinterpret_cast<int4*>(&sh.ab.a[r][c8]) = v;
++        }
++        #pragma unroll
++        for (int u = 0; u < 2; ++u) {
++            const int idx = tid + u * 128;
++            const int r = idx >> 3;
++            const int c8 = (idx & 7) << 3;
++            const int4 v = *reinterpret_cast<const int4*>(&B_mat[size_t(k + r) * N + bn + c8]);
++            *reinterpret_cast<int4*>(&sh.ab.b[r][c8]) = v;
++        }
++        __syncthreads();
++
++        wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> a_frag;
++        wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::row_major> b_frag;
++        #pragma unroll
++        for (int kk = 0; kk < 32; kk += 16) {
++            wmma::load_matrix_sync(a_frag, &sh.ab.a[0][kk], 40);
++            wmma::load_matrix_sync(b_frag, &sh.ab.b[kk][warp_id * 16], 72);
++            wmma::mma_sync(c_frag, a_frag, b_frag, c_frag);
++        }
++        __syncthreads();
++    }
++
++    wmma::store_matrix_sync(&sh.cs[warp_id][0], c_frag, 16, wmma::mem_row_major);
++    __syncwarp();
++    const int n_col = bn + warp_id * 16;
++    #pragma unroll
++    for (int idx = lane; idx < 256; idx += 32) {
++        const int r = idx >> 4;
++        const int c = idx & 15;
++        const int m = bm + r;
++        if (m < n_act) {
++            const float val = sh.cs[warp_id][idx];
++            const size_t dst_off = size_t(row_idx[m]) * N + n_col + c;
++            if constexpr (WriteBF16) {
++                out_bf16[dst_off] = __float2bfloat16_rn(val);
++            } else {
++                out_f32[dst_off] = val * inv_e[m];
++            }
++        }
++    }
++}
++
+ __global__ void lookup(l::Weight w,const int *ids,B *out,const t::State *from,bool raw=false){
+     int r=blockIdx.x,token=ids[(from?from->pos:0)+r];
+     if(unsigned(token)>=V)return;
+@@ -125,6 +204,153 @@ __global__ void advance_serial(d::State *s,const int *target,d::RoundOutput *out
+     s->committed_count=1;
+     out->count=1;out->emitted_ids[0]=v;out->pos=s->pos;out->stop_flag=s->stopped;
+ }
++struct SuffixOut32 {
++    int count,pos,stop_flag,commit_k;
++    int emitted_ids[32];
++};
++__global__ void k_commit_suffix_32(d::State *s,const int *ids,const int *target,SuffixOut32 *out){
++    SuffixOut32 r{};
++    for(int i=0;i<32&&!s->stopped&&s->remaining>0;++i){
++        int next=target[i];
++        r.emitted_ids[r.count++]=next;
++        s->anchor=next;
++        --s->remaining;
++        if(next==200001||next==200008||!s->remaining){s->stopped=1;break;}
++        if(i==31||next!=ids[i+1])break;
++    }
++    r.commit_k=r.count-1;
++    s->committed_count=(r.count<=16)?r.count:0;
++    s->pos+=r.count;
++    r.pos=s->pos;
++    r.stop_flag=s->stopped|=(s->remaining<=0);
++    *out=r;
++}
++__global__ void k_slice_taps_32_to_16(const B *src,B *dst,int row_off){
++    int idx=blockIdx.x*256+threadIdx.x;
++    int l=idx/(16*H);
++    int rem=idx%(16*H);
++    dst[idx]=src[(l*32+row_off)*H+rem];
++}
++__global__ void k_zero_committed(d::State *s){s->committed_count=0;}
++struct SampleRowStats {
++    float peak;
++    double z_sum;
++    int cand_count;
++    int pad;
++};
++__global__ void k_sample_stats_and_cands(const float *__restrict__ logits,int vocab,
++                                         float temp,float min_p,int top_k,
++                                         SampleRowStats *__restrict__ stats,
++                                         SampleCand *__restrict__ cands){
++    const int r=blockIdx.x;
++    const int t=threadIdx.x;
++    const float *row=logits+size_t(r)*vocab;
++    float mx=-INFINITY;
++    for(int i=t;i<vocab;i+=1024){
++        float v=row[i];
++        if(v>mx)mx=v;
++    }
++    __shared__ float sm[32];
++    __shared__ double sd[32];
++    __shared__ int s_hist[256];
++    __shared__ float s_peak,s_thr;
++    __shared__ int s_cnt;
++    for(int o=16;o;o>>=1)mx=fmaxf(mx,__shfl_xor_sync(~0u,mx,o));
++    if(!(t&31))sm[t>>5]=mx;
++    __syncthreads();
++    if(t<32){
++        mx=sm[t];
++        for(int o=16;o;o>>=1)mx=fmaxf(mx,__shfl_xor_sync(~0u,mx,o));
++        if(!t){
++            s_peak=mx;
++            s_thr=(min_p>0.f)?(mx+temp*logf(min_p)):(mx-16.f*temp);
++            s_cnt=0;
++        }
++    }
++    __syncthreads();
++    const float peak=s_peak;
++    SampleCand *dst=cands+size_t(r)*256;
++
++    // Fast path for bounded top_k (e.g. top_k=20..256): histogram top [peak-12, peak]
++    // in 256 bins (step 12/256), pick tight threshold guaranteeing top_k <= count <= 256.
++    // Eliminates FP64 exp(), 1.6M atomic contention, and 808 KB/row CPU nth_element fallback.
++    if(top_k>0 && top_k<=256){
++        if(t<256)s_hist[t]=0;
++        __syncthreads();
++        constexpr float SPAN=12.f;
++        constexpr float SCALE=256.f/SPAN;
++        for(int i=t;i<vocab;i+=1024){
++            const float delta=peak-row[i];
++            const bool in=(delta<SPAN);
++            const int b=in?min(255,max(0,int(delta*SCALE))):256;
++            const unsigned peers=__match_any_sync(~0u,b);
++            if(in && (t&31)==(__ffs(peers)-1))atomicAdd(&s_hist[b],__popc(peers));
++        }
++        __syncthreads();
++        if(!t){
++            int acc=0;
++            bool ok=false;
++            for(int b=0;b<256;++b){
++                acc+=s_hist[b];
++                if(acc>=top_k){
++                    if(acc<=256){
++                        s_thr=peak-float(b+1)*(SPAN/256.f);
++                        ok=true;
++                    }
++                    break;
++                }
++            }
++            if(!ok)s_cnt=257;
++        }
++        __syncthreads();
++        if(s_cnt==0){
++            const float thr=s_thr;
++            for(int i=t;i<vocab;i+=1024){
++                const float v=row[i];
++                if(v>=thr){
++                    const int slot=atomicAdd(&s_cnt,1);
++                    if(slot<256)dst[slot]={i,v};
++                }
++            }
++        }
++        __syncthreads();
++        if(!t)stats[r]={peak,0.0,s_cnt,0};
++        return;
++    }
++
++    const float thr=s_thr;
++    const float inv_t=1.f/temp;
++    float zsum_f=0.f;
++    for(int i=t;i<vocab;i+=1024){
++        const float v=row[i];
++        if(min_p<=0.f || v>=thr){
++            zsum_f+=__expf((v-peak)*inv_t);
++        }
++        if(v>=thr && s_cnt<257){
++            const int slot=atomicAdd(&s_cnt,1);
++            if(slot<256)dst[slot]={i,v};
++        }
++    }
++    double zsum=double(zsum_f);
++    for(int o=16;o;o>>=1)zsum+=__shfl_xor_sync(~0u,zsum,o);
++    if(!(t&31))sd[t>>5]=zsum;
++    __syncthreads();
++    if(t<32){
++        zsum=sd[t];
++        for(int o=16;o;o>>=1)zsum+=__shfl_xor_sync(~0u,zsum,o);
++        if(!t){
++            stats[r]={peak,zsum,s_cnt,0};
++        }
++    }
++}
++__global__ void k_commit_sampled(d::State *s,int count,int last_tok,int stop_flag){
++    s->anchor=last_tok;
++    s->pos+=count;
++    s->remaining-=count;
++    s->committed_count=count;
++    s->commit_k=count-1;
++    if(stop_flag || s->remaining<=0)s->stopped=1;
++}
+ __device__ d::Candidate win(d::Candidate x,d::Candidate y){
+     return (x.score>y.score||(x.score==y.score&&x.id<y.id))?x:y;
+ }
+@@ -162,6 +388,194 @@ __global__ void fold_shards(const float *xs,B *out,int count,int ranks,bool narr
+     out[i]=B(a);
+ }
+ Control control;
++Control steer_control;
++yuri::engram::Yeng1Table ds41_engram;
++std::string ds41_engram_proj;
++float ds41_engram_alpha=0.f,ds41_engram_tau=0.05f;
++bool ds41_engram_shuffle=false;
++struct EngramProjHost {
++    bool loaded=false;
++    int rank=0,hidden=0,d_cat=0,tok_bridge_len=0;
++    float gate_bias=-10.f,tau=0.05f;
++    std::vector<int32_t> tok_bridge;
++    std::vector<uint16_t> q_k;      // [rank, hidden] FP16
++    std::vector<uint16_t> s_k_t;    // [d_cat, rank] FP16
++    std::vector<uint16_t> w_v_t;    // [d_cat, hidden] FP16
++    static int jint(const std::string& s,const char* key,int def){
++        std::string pat=std::string("\"")+key+"\"";
++        size_t p=s.find(pat);if(p==std::string::npos)return def;
++        size_t c=s.find(':',p+pat.size());if(c==std::string::npos)return def;
++        return std::atoi(s.c_str()+c+1);
++    }
++    static float jflt(const std::string& s,const char* key,float def){
++        std::string pat=std::string("\"")+key+"\"";
++        size_t p=s.find(pat);if(p==std::string::npos)return def;
++        size_t c=s.find(':',p+pat.size());if(c==std::string::npos)return def;
++        return std::strtof(s.c_str()+c+1,nullptr);
++    }
++    void load(const std::string& path){
++        std::ifstream f(path,std::ios::binary);
++        require(bool(f),"YENGP1 adapter not found: "+path);
++        char magic[8]={};
++        f.read(magic,8);
++        require(std::memcmp(magic,"YENGP1\0\0",8)==0,"Invalid YENGP1 magic");
++        uint64_t hlen=0;
++        f.read(reinterpret_cast<char*>(&hlen),8);
++        require(hlen>0 && hlen<65536,"Invalid YENGP1 header len");
++        std::string hdr(hlen,' ');
++        f.read(hdr.data(),static_cast<std::streamsize>(hlen));
++        rank=jint(hdr,"rank",64);
++        hidden=jint(hdr,"hidden",H);
++        d_cat=jint(hdr,"d_cat",6144);
++        tok_bridge_len=jint(hdr,"tok_bridge_len",V);
++        gate_bias=jflt(hdr,"gate_bias",-10.f);
++        tau=jflt(hdr,"tau",0.05f);
++        require(rank==64 && hidden==H && (d_cat%32)==0 && (H%64)==0 && tok_bridge_len>0,"Bad YENGP1 geometry");
++        tok_bridge.resize(tok_bridge_len);
++        f.read(reinterpret_cast<char*>(tok_bridge.data()),size_t(tok_bridge_len)*4);
++        q_k.resize(size_t(rank)*hidden);
++        f.read(reinterpret_cast<char*>(q_k.data()),q_k.size()*2);
++        std::vector<uint16_t> s_k_f16(size_t(rank)*d_cat);
++        f.read(reinterpret_cast<char*>(s_k_f16.data()),s_k_f16.size()*2);
++        s_k_t.resize(s_k_f16.size());
++        for(int k=0;k<rank;++k)
++            for(int d=0;d<d_cat;++d)
++                s_k_t[size_t(d)*rank+k]=s_k_f16[size_t(k)*d_cat+d];
++        w_v_t.resize(size_t(d_cat)*hidden);
++        f.read(reinterpret_cast<char*>(w_v_t.data()),w_v_t.size()*2);
++        require(bool(f),"Truncated YENGP1 payload");
++        loaded=true;
++    }
++};
++EngramProjHost engram_proj;
++struct QsaSidecarHost {
++    bool loaded=false;
++    int top_k=2048,pin_recent=4096,dense_thresh=16384,score_rows=2;
++    std::vector<uint8_t> payload;
++    void load(const std::string& path_in){
++        std::filesystem::path p(path_in);
++        if(std::filesystem::is_directory(p))p/="qsa_glimmer_13l.bin";
++        std::ifstream f(p,std::ios::binary);
++        require(bool(f),"QSA sidecar not found: "+p.string());
++        char magic[8]={};
++        f.read(magic,8);
++        require(std::memcmp(magic,"GQSA1\0\0\0",8)==0,"Invalid GQSA1 magic");
++        uint64_t hlen=0;
++        f.read(reinterpret_cast<char*>(&hlen),8);
++        require(hlen>0 && hlen<65536,"Invalid GQSA1 header len");
++        std::string hdr(hlen,' ');
++        f.read(hdr.data(),static_cast<std::streamsize>(hlen));
++        const size_t per_layer=size_t(t::QSA_QH*t::QSA_D)*(t::QSA_H+4)+size_t(t::QSA_D)*(t::QSA_H+4)+size_t(2*t::QSA_D)*4;
++        const size_t expected=size_t(t::QSA_NL)*per_layer;
++        payload.resize(expected);
++        f.read(reinterpret_cast<char*>(payload.data()),static_cast<std::streamsize>(expected));
++        require(size_t(f.gcount())==expected,"Truncated GQSA1 payload");
++        loaded=true;
++    }
++};
++QsaSidecarHost qsa_host;
++struct SuffixMatcher {
++    int min_match=env("GLIMMER_SUFFIX_MIN",6);
++    int max_index=env("GLIMMER_SUFFIX_MAX_INDEX",1048576);
++    vector<int> seq;
++    std::unordered_map<uint64_t,int> idx4,idx6,idx8;
++    static uint64_t mix(uint64_t h,int tok){
++        uint64_t x=uint64_t(uint32_t(tok))+0x9e3779b97f4a7c15ULL;
++        h^=x+(h<<6)+(h>>2);
++        return h;
++    }
++    uint64_t hash_at(int end,int k) const {
++        uint64_t h=0xcbf29ce484222325ULL;
++        for(int j=k-1;j>=0;--j)h=mix(h,seq[end-j]);
++        return h;
++    }
++    void index_pos(int end){
++        if(end<0)return;
++        if(end>=3)idx4[hash_at(end,4)]=end;
++        if(end>=5)idx6[hash_at(end,6)]=end;
++        if(end>=7)idx8[hash_at(end,8)]=end;
++    }
++    void reset(const vector<int>& prompt){
++        seq=prompt;
++        idx4.clear();idx6.clear();idx8.clear();
++        int n=(int)seq.size();
++        int start=std::max(0,n-max_index);
++        for(int i=start;i<n-1;++i)index_pos(i);
++    }
++    void push(int tok){
++        int prev=(int)seq.size()-1;
++        seq.push_back(tok);
++        if(prev>=0)index_pos(prev);
++    }
++    bool draft(int max_draft,int* out,int& mlen,int& avail) const {
++        int n=(int)seq.size(),end=n-1;
++        if(end<min_match)return false;
++        auto try_tbl=[&](const std::unordered_map<uint64_t,int>& tbl,int k)->int{
++            if(end+1<k)return -1;
++            auto it=tbl.find(hash_at(end,k));
++            if(it==tbl.end())return -1;
++            int pos=it->second;
++            if(pos<k-1||pos>=end||pos+1>=end)return -1;
++            for(int j=0;j<k;++j)if(seq[pos-j]!=seq[end-j])return -1;
++            int m=k;
++            while(m<32&&pos-m>=0&&end-m>=0&&seq[pos-m]==seq[end-m])++m;
++            if(m<min_match)return -1;
++            mlen=m;
++            return pos;
++        };
++        int pos=try_tbl(idx8,8);
++        if(pos<0)pos=try_tbl(idx6,6);
++        if(pos<0)pos=try_tbl(idx4,4);
++        if(pos<0)return false;
++        out[0]=seq[end];
++        avail=0;
++        for(int j=1;j<=max_draft;++j){
++            int src=pos+j;
++            if(src>=end){out[j]=200018;continue;}
++            int t=seq[src];
++            if(t<0||t>=V||t==200001||t==200008){out[j]=200018;break;}
++            out[j]=t;
++            ++avail;
++        }
++        for(int j=avail+1;j<=max_draft;++j)out[j]=200018;
++        return avail>=3;
++    }
++};
++// Clean-room Rattle O3 Lyapunov speculative energy gate: tracks mismatch energy E_t
++// and throttles low-payoff suffix probes on Lyapunov ascent.
++struct RattleEnergyGate {
++    double beta=0.7;
++    double E=0.5;
++    int checks=0,vetoes=0,suffix16_rounds=0,suffix32_rounds=0;
++    int cooldown=0,bad_streak=0;
++    bool allow_probe(int mlen,int avail){
++        ++checks;
++        if(cooldown>0){--cooldown;++vetoes;return false;}
++        if(E>0.72&&mlen<8&&avail<10){++vetoes;return false;}
++        return true;
++    }
++    void update(bool used_suf,bool used_suf32,int accepted,int drafted){
++        if(used_suf){
++            if(used_suf32)++suffix32_rounds;
++            else ++suffix16_rounds;
++        }
++        int K=std::max(1,drafted);
++        double loss=1.0-std::min(1.0,double(accepted)/double(K));
++        double E_prev=E;
++        E=beta*E+(1.0-beta)*loss;
++        if(used_suf){
++            if(accepted<3||(E>E_prev+0.08&&accepted<4)){
++                bad_streak=std::min(bad_streak+1,4);
++                cooldown=std::min(6,1<<(bad_streak-1));
++            }else if(accepted>=5){
++                bad_streak=0;
++                cooldown=0;
++            }else{
++                bad_streak=std::max(0,bad_streak-1);
++            }
++        }
++    }
++};
+ struct Arena {
+     vector<void*> ptr;
+ #ifdef GLIMMER_GGUF
+@@ -248,12 +662,15 @@ struct Layer {l::Weight q,k,v,gate,o,g,u,down;};
+ struct Rank: t::Linear {
+     int id,n,na,split=1,subgroup=8,tile=64,blocks=8;
+     int head_rows=0;
+-    bool collect_logits=false;
++    bool collect_logits=false,verify_wide=false;
+     // Absolute prompt rows, layer-major inside each host page. Global
+     // attention already has linear storage on the device. The two local
+     // rings wrap independently and decode can overwrite both completely.
+     vector<std::unique_ptr<char[]>> history;
++    int max_history=env("GLIMMER_MAX_HISTORY",65536);
+     void transfer(int from,int to,bool restore){
++        to=std::min(to,max_history);
++        if(from>=to)return;
+         // Blocks of 32 positions for 8-bit attention, else rows of K and V.
+         const int groups=cfg.heads==32?2:1,unit=w.split8?32:1,ring=w.split8?t::ring8/32:t::ring;
+         const int bytes=groups*(w.split8?int(sizeof(t::KVBlock)):256),arrays=w.split8?39:78;
+@@ -316,20 +733,32 @@ struct Rank: t::Linear {
+     cudaStream_t stream{};
+     t::Config cfg{};
+     t::Workspace w{};
++    t::QsaState qsa_state{};
+     d::Model model{};
+     d::Ops ops{};
+     d::Scratch *buf=nullptr;
+-    d::State *state=nullptr;
++    d::State *state=nullptr,*tmp_state_32=nullptr;
+     d::Cache *cache=nullptr;
+     d::RoundOutput *out=nullptr,*host=nullptr;
+-    B *concat;
++    SuffixOut32 *d_suf_out_32=nullptr,*h_suf_out_32=nullptr;
++    int *h_suffix_ids=nullptr,*h_suf_ids_32=nullptr,*d_suf_ids_32=nullptr,*d_suf_target_32=nullptr;
++    SampleRowStats *d_sample_stats=nullptr,*h_sample_stats=nullptr;
++    SampleCand *d_sample_cands=nullptr,*h_sample_cands=nullptr;
++    int *h_draft_ids=nullptr;
++    __half *d_engram_qk=nullptr,*d_engram_sk_t=nullptr,*d_engram_wvt=nullptr,*d_engram_e=nullptr,*h_engram_e=nullptr;
++    int *d_engram_row_idx=nullptr,*h_engram_row_idx=nullptr;
++    float *d_engram_s=nullptr,*d_engram_inv_e=nullptr,*h_engram_inv_e=nullptr;
++    B *d_engram_v=nullptr;
++    float active_sample_temp=1.f,active_sample_min_p=0.f;
++    int active_sample_top_k=0;
++    B *concat,*taps_32=nullptr;
+     float *sum,*tmp,*logits;
+     d::Candidate *hits;
+     int *prompt,*halves;
+     size_t size;
+     void *scratch;
+     std::unique_ptr<t::Engine> engine;
+-    std::unique_ptr<Graph> pre,early,tail,decode;
++    std::unique_ptr<Graph> pre,early,tail,decode,decode_suffix,decode_suffix_32,decode_sample,decode_suffix_sample;
+     void use(){CU(cudaSetDevice(id));}
+     // External events are diagnostic only. Do not time throughput with them.
+     bool profiling=false;
+@@ -361,10 +790,16 @@ struct Rank: t::Linear {
+             cerr<<"\n";
+         }
+     }
+-    ~Rank(){cudaSetDevice(id);clear_trace();cudaStreamDestroy(stream);cudaFreeHost(host);}
++    ~Rank(){cudaSetDevice(id);clear_trace();cudaStreamDestroy(stream);cudaFreeHost(host);if(h_suffix_ids)cudaFreeHost(h_suffix_ids);if(h_suf_ids_32)cudaFreeHost(h_suf_ids_32);if(h_suf_out_32)cudaFreeHost(h_suf_out_32);if(h_sample_stats)cudaFreeHost(h_sample_stats);if(h_sample_cands)cudaFreeHost(h_sample_cands);if(h_draft_ids)cudaFreeHost(h_draft_ids);if(h_engram_e)cudaFreeHost(h_engram_e);if(h_engram_row_idx)cudaFreeHost(h_engram_row_idx);if(h_engram_inv_e)cudaFreeHost(h_engram_inv_e);}
+     Rank(Mesh& mesh,int i,const Weights& wt,const Weights& dr,int capacity):id(i),n(mesh.nr),na(mesh.na){
+         use();CU(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
+         CU(cudaHostAlloc(&host,sizeof(*host),cudaHostAllocDefault));
++        CU(cudaHostAlloc(&h_suffix_ids,16*sizeof(int),cudaHostAllocDefault));
++        CU(cudaHostAlloc(&h_suf_ids_32,32*sizeof(int),cudaHostAllocDefault));
++        CU(cudaHostAlloc(&h_suf_out_32,sizeof(SuffixOut32),cudaHostAllocDefault));
++        CU(cudaHostAlloc(&h_sample_stats,16*sizeof(SampleRowStats),cudaHostAllocDefault));
++        CU(cudaHostAlloc(&h_sample_cands,16*256*sizeof(SampleCand),cudaHostAllocDefault));
++        CU(cudaHostAlloc(&h_draft_ids,16*sizeof(int),cudaHostAllocDefault));
+         subgroup=env("GLIMMER_SG",8);split=env("GLIMMER_SPLIT",1);tile=env("GLIMMER_TILE",0);
+         tune=env("GLIMMER_TUNE",1);canonical=env("GLIMMER_CANONICAL",1);blocks=env("GLIMMER_BLOCKS",8);rsag=env("GLIMMER_RSAG",0);
+         fuse_sum=n>1&&mesh.all.direct()&&env("GLIMMER_SUM_NORM",1)&&!getenv("GLIMMER_STRICT_FP32");
+@@ -390,15 +825,50 @@ struct Rank: t::Linear {
+             cfg.last=control.last;
+             cfg.scale=control.scale;
+         }
++        if(!steer_control.directions.empty()){
++            cfg.steer_directions=mem.alloc<float>(steer_control.directions.size(),steer_control.directions.data());
++            cfg.steer_first=steer_control.first;
++            cfg.steer_last=steer_control.last;
++            cfg.steer_scale=steer_control.scale;
++        }
++        cfg.engram_l1_qk=nullptr;
++        cfg.engram_l1_s=nullptr;
++        cfg.engram_l1_v=nullptr;
++        cfg.engram_l1_alpha=0.f;
++        cfg.engram_l1_tau=ds41_engram_tau;
++        cfg.engram_l1_bias=engram_proj.loaded?engram_proj.gate_bias:-10.f;
++        cfg.engram_l1_rank=engram_proj.loaded?engram_proj.rank:64;
++        if(qsa_host.loaded){
++            require(n==1,"KVQSA sidecar currently supports TP=1");
++            cfg.qsa.enabled=true;
++            cfg.qsa.top_k=qsa_host.top_k;
++            cfg.qsa.pin_recent=qsa_host.pin_recent;
++            cfg.qsa.dense_thresh=qsa_host.dense_thresh;
++            cfg.qsa.score_rows=qsa_host.score_rows;
++            const uint8_t* cur=qsa_host.payload.data();
++            for(int gl=0;gl<t::QSA_NL;++gl){
++                auto& lw=cfg.qsa.layers[gl];
++                const size_t n_wq=size_t(t::QSA_QH*t::QSA_D)*t::QSA_H;
++                const size_t n_sq=size_t(t::QSA_QH*t::QSA_D);
++                const size_t n_wk=size_t(t::QSA_D)*t::QSA_H;
++                const size_t n_sk=size_t(t::QSA_D);
++                lw.wq=mem.alloc<int8_t>(n_wq,reinterpret_cast<const int8_t*>(cur));cur+=n_wq;
++                lw.sq=mem.alloc<float>(n_sq,reinterpret_cast<const float*>(cur));cur+=n_sq*4;
++                lw.wk=mem.alloc<int8_t>(n_wk,reinterpret_cast<const int8_t*>(cur));cur+=n_wk;
++                lw.sk=mem.alloc<float>(n_sk,reinterpret_cast<const float*>(cur));cur+=n_sk*4;
++                lw.qn=mem.alloc<float>(t::QSA_D,reinterpret_cast<const float*>(cur));cur+=t::QSA_D*4;
++                lw.kn=mem.alloc<float>(t::QSA_D,reinterpret_cast<const float*>(cur));cur+=t::QSA_D*4;
++            }
++        }
+         cfg.fused=env("GLIMMER_FUSED",1);
+         require(!sim||(n==1&&(sim==2||sim==4)&&(sim_attn==2||sim_attn==sim)),"invalid simulated topology");
+         if(sim)partial_rows=mem.alloc<float>(sim*16*H);
+         const bool tiles=wt.matrices().at("lm_head").ggml!=0;
+         int ar=id%na,q=4096/na,kv=na==1?256:128,ff=I/n;
+         // Four-bit global KV costs more accuracy than the IQ weights' own
+-        // arithmetic. GGUF runs default to 8 bits, --kv-type q4 packs the values.
+-        w.wide_kv=getenv("GLIMMER_KV")?string(getenv("GLIMMER_KV"))=="int8":tiles;
+-        if(tiles){
++        // arithmetic. GGUF runs default to 8 bits unless KVQSA 1M is enabled.
++        w.wide_kv=getenv("GLIMMER_KV")?string(getenv("GLIMMER_KV"))=="int8":(tiles&&!cfg.qsa.enabled);
++        if(tiles&&!cfg.qsa.enabled){
+             w.packed=!w.wide_kv;
+             w.split8=256;
+             while(w.split8*128<capacity)w.split8*=2;
+@@ -408,8 +878,9 @@ struct Rank: t::Linear {
+             w.decoded_v=mem.alloc<B>(size_t(capacity)*kv);
+         }
+         cfg.heads=32/na;cfg.ffn=ff;cfg.phase=(id*ff)%256;
+-        allocation=cfg.bucket=capacity;cfg.chunk=env("GLIMMER_CHUNK",256);
+-        w.fine=tiles;
++        allocation=cfg.bucket=capacity;
++        cfg.chunk=env("GLIMMER_CHUNK",capacity>262144?1024:capacity>65536?512:256);
++        w.fine=tiles&&!cfg.qsa.enabled;
+ #ifdef GLIMMER_GGUF
+         if(tiles||(!dr.matrices().empty()&&dr.matrices().at("fc").ggml))
+             mem.native=std::make_unique<gguf::Compute>(nullptr);
+@@ -456,32 +927,87 @@ struct Rank: t::Linear {
+         w.z={mem.alloc<signed char>(tiles?1:batch*I),mem.alloc<half>(batch),mem.alloc<int>(batch*80),mem.alloc<float>(batch),0};
+ 
+         concat=b(tiles?(dr.matrices().empty()?1:5*H):std::max({ff*2,q*2+kv*2,5*H}));
+-        const int sums=tiles&&n==1?1:batch*H;
+-        sum=mem.alloc<float>(sums);tmp=mem.alloc<float>(sums);
+-        logits=mem.alloc<float>(16*V/n);hits=mem.alloc<d::Candidate>(16);
++        sum=(n>1||dp>1)?mem.alloc<float>(batch*H):nullptr;
++        tmp=(n>1||dp>1)?mem.alloc<float>(batch*H):nullptr;
++        logits=mem.alloc<float>(16*V/n);hits=mem.alloc<d::Candidate>(32);
+         prompt=mem.alloc<int>(capacity);halves=mem.alloc<int>(batch*4);
+-        buf=mem.alloc<d::Scratch>(1);state=mem.alloc<d::State>(1);
++        buf=mem.alloc<d::Scratch>(1);state=mem.alloc<d::State>(1);tmp_state_32=mem.alloc<d::State>(1);
+         cache=dr.matrices().empty()?nullptr:mem.alloc<d::Cache>(5);out=mem.alloc<d::RoundOutput>(1);
+-        size=(tiles?24ULL:batch>128?132ULL:80ULL)<<20;
+-        scratch=mem.alloc<char>(size);
+-        CU(cudaMemset(hits,0,sizeof(*hits)*16));CU(cudaMemset(w.z.amax,0,64));
+-        if(!dr.matrices().empty())init_draft(dr);
+-        require(cfg.chunk==128||cfg.chunk==256||cfg.chunk==512||cfg.chunk==1024,"attention chunk");
+-        int splits=(std::max(capacity,t::ring+cfg.chunk)+cfg.chunk-1)/cfg.chunk;
+-        size_t partials=size_t(batch)*cfg.heads*splits;
+-        // GGUF runs and very long contexts bound the workspace and fold the
+-        // splits in waves. Local attention at M128 needs all of its splits.
+-        const size_t limit=size_t(env("GLIMMER_ATTN_MB",48))*(1<<20)/sizeof(t::Partial);
+-        if((tiles||capacity>65536)&&partials>limit){
+-            partials=std::max(limit,size_t(128*cfg.heads*((t::ring+cfg.chunk)/cfg.chunk+1)));
+-            w.cells=int(partials);
++        taps_32=dr.matrices().empty()?nullptr:mem.alloc<B>(size_t(5)*32*H);
++        d_suf_ids_32=mem.alloc<int>(32);d_suf_target_32=mem.alloc<int>(32);
++        d_suf_out_32=mem.alloc<SuffixOut32>(1);
++        d_sample_stats=mem.alloc<SampleRowStats>(16);
++        d_sample_cands=mem.alloc<SampleCand>(16*256);
++        if(ds41_engram.is_loaded()&&engram_proj.loaded&&ds41_engram_alpha!=0.f){
++            d_engram_qk=mem.alloc<__half>(engram_proj.q_k.size(),reinterpret_cast<const __half*>(engram_proj.q_k.data()));
++            d_engram_sk_t=mem.alloc<__half>(engram_proj.s_k_t.size(),reinterpret_cast<const __half*>(engram_proj.s_k_t.data()));
++            d_engram_wvt=mem.alloc<__half>(engram_proj.w_v_t.size(),reinterpret_cast<const __half*>(engram_proj.w_v_t.data()));
++            d_engram_e=mem.alloc<__half>(size_t(batch)*engram_proj.d_cat);
++            d_engram_row_idx=mem.alloc<int>(size_t(batch));
++            d_engram_inv_e=mem.alloc<float>(size_t(batch));
++            d_engram_s=mem.alloc<float>(size_t(batch)*engram_proj.rank);
++            d_engram_v=mem.alloc<B>(size_t(batch)*H);
++            CU(cudaMemset(d_engram_s,0,size_t(batch)*engram_proj.rank*sizeof(float)));
++            CU(cudaMemset(d_engram_v,0,size_t(batch)*H*sizeof(B)));
++            CU(cudaHostAlloc(&h_engram_e,size_t(batch)*engram_proj.d_cat*sizeof(__half),cudaHostAllocDefault));
++            CU(cudaHostAlloc(&h_engram_row_idx,size_t(batch)*sizeof(int),cudaHostAllocDefault));
++            CU(cudaHostAlloc(&h_engram_inv_e,size_t(batch)*sizeof(float),cudaHostAllocDefault));
++            cfg.engram_l1_qk=d_engram_qk;
++            cfg.engram_l1_s=d_engram_s;
++            cfg.engram_l1_v=d_engram_v;
++            cfg.engram_l1_tau=engram_proj.tau;
++            cfg.engram_l1_bias=engram_proj.gate_bias;
++            cfg.engram_l1_rank=engram_proj.rank;
+         }
++        bool pp_nosplit=(n==1&&tune&&env("GLIMMER_PP_NOSPLIT",1)!=0);
++        size=(tiles?24ULL:(batch>128?(pp_nosplit?32ULL:132ULL):80ULL))<<20;
++        scratch=mem.alloc<char>(size);
++        CU(cudaMemset(hits,0,sizeof(*hits)*32));CU(cudaMemset(w.z.amax,0,64));
++        if(!dr.matrices().empty())init_draft(dr);
++        if(cfg.qsa.enabled){
++            qsa_state.max_blocks=(capacity+3)/4;
++            qsa_state.max_batch=batch;
++            qsa_state.max_slabs=(batch+15)/16;
++            qsa_state.blk_stride=(cfg.qsa.top_k/4)+(cfg.qsa.pin_recent/4)+(batch/4)+8;
++            for(int gl=0;gl<t::QSA_NL;++gl)
++                qsa_state.kv_blk[gl]=mem.alloc<t::KV32>(size_t(qsa_state.max_blocks)*4);
++            qsa_state.open_sum=mem.alloc<float>(t::QSA_NL*t::QSA_D);
++            CU(cudaMemset(qsa_state.open_sum,0,t::QSA_NL*t::QSA_D*sizeof(float)));
++            qsa_state.shadow_k=mem.alloc<half>(size_t(t::QSA_NL)*batch*t::QSA_D);
++            qsa_state.q_buf=mem.alloc<float>(size_t(batch)*t::QSA_QH*t::QSA_D);
++            qsa_state.score_buf=mem.alloc<float>(qsa_state.max_blocks);
++            qsa_state.blk_ids=mem.alloc<int>(size_t(qsa_state.max_slabs)*qsa_state.blk_stride);
++            qsa_state.blk_cnt=mem.alloc<int>(qsa_state.max_slabs);
++            w.qsa_state=&qsa_state;
++        }
++        require(cfg.chunk==128||cfg.chunk==256||cfg.chunk==512||cfg.chunk==1024,"attention chunk");
++        size_t partials=0;
+         if(w.split8){
+             const size_t vectors=size_t(batch)*cfg.heads;
+             w.cells=int(std::min(vectors*std::max((capacity+w.split8-1)/w.split8,t::window/256+2),
+                                  (size_t(env("GLIMMER_ATTN_MB",48))<<20)/sizeof(t::Mean)));
+             require(w.cells>=int(4*vectors),"attention workspace");
+             partials=(w.cells*sizeof(t::Mean)+sizeof(t::Partial)-1)/sizeof(t::Partial);
++        }else{
++            int lchunk_lo=std::min(cfg.chunk,256);
++            int eff_cap=cfg.qsa.enabled?std::min(capacity,std::max(cfg.qsa.dense_thresh,qsa_state.blk_stride*4)):capacity;
++            int gsplits=(eff_cap+(cfg.qsa.enabled?lchunk_lo:cfg.chunk)-1)/(cfg.qsa.enabled?lchunk_lo:cfg.chunk);
++            int lsplits=(t::ring-1+2*lchunk_lo-2)/lchunk_lo;
++            int gtile=(capacity>32768||eff_cap>32768)?(gsplits>512?32:(gsplits>256?64:128)):batch;
++            int ltile=std::min(batch,128);
++            size_t g_max_p=size_t(gtile)*cfg.heads*gsplits;
++            if(eff_cap>32768){
++                int short_cap=std::min(eff_cap,65536);
++                int short_splits=(short_cap+lchunk_lo-1)/lchunk_lo;
++                int short_tile=short_splits>512?32:(short_splits>256?64:128);
++                g_max_p=std::max(g_max_p,size_t(short_tile)*cfg.heads*short_splits);
++            }
++            partials=std::max(g_max_p,size_t(ltile)*cfg.heads*lsplits);
++            const size_t limit=size_t(env("GLIMMER_ATTN_MB",48))*(1<<20)/sizeof(t::Partial);
++            if((tiles||capacity>65536)&&!cfg.qsa.enabled&&partials>limit){
++                partials=std::max(limit,size_t(128*cfg.heads*((t::ring+cfg.chunk)/cfg.chunk+1)));
++                w.cells=int(partials);
++            }
+         }
+         if(capacity>32768){
+             // Check each rank after packing, before allocating the large
+@@ -543,7 +1069,7 @@ struct Rank: t::Linear {
+ #endif
+         j.subgroup=subgroup;
+         if(j.head==l::Head::none){
+-            j.tile=tile;
++            j.tile=(j.m==32)?32:tile;
+             if(j.w[0].l.n<=6656)j.split=std::min(split,j.w[0].l.groups());
+             if(tune){
+                 int width=0;for(int i=0;i<j.count;i++)width+=j.w[i].l.n;
+@@ -565,6 +1091,9 @@ struct Rank: t::Linear {
+                 }
+                 j.compact=j.a.a!=nullptr&&j.split>1;
+             }
++            if(n==1&&j.m>128&&env("GLIMMER_PP_NOSPLIT",1)){
++                j.split=1;j.quarters=false;j.compact=false;
++            }
+         }
+         if(j.m>128){
+             auto& path=row_lt&&!draft&&mode==mixed&&j.x?row_lt:wide;
+@@ -575,7 +1104,7 @@ struct Rank: t::Linear {
+     bool fused(int m)const{return m==16&&fuse_sum&&wire==c::Wire::BF16;}
+     bool sum_norm(t::Op op,int m,t::Workspace& z,const B* post,const B* pre,
+                   t::Quant quant,bool final,cudaStream_t st)override{
+-        if((m==1||m==16)&&n==1&&mem.native&&head.l.ggml&&!sim&&!quant.a&&!quant.amax&&!cfg.directions){
++        if((m==1||m==16)&&n==1&&mem.native&&head.l.ggml&&!sim&&!quant.a&&!quant.amax&&!cfg.directions&&!cfg.steer_directions&&cfg.engram_l1_alpha==0.f){
+             mem.native->norm(m,z.res,z.branch,post,pre,z.x,final,scratch,st);
+             return true;
+         }
+@@ -610,7 +1139,21 @@ struct Rank: t::Linear {
+             j.x=z.x;
+         }
+         if(op==t::Op::head){
+-            if(m>16){
++            if(verify_wide&&m==32){
++                mark("head");
++                for(int off=0;off<32;off+=16){
++                    l::Job sub;sub.m=16;sub.w[0]=head;sub.base_id=id*head.l.n;
++                    sub.head=l::Head::greedy;sub.top=reinterpret_cast<l::Hit*>(hits+off);
++                    if(j.a.a)sub.a={j.a.a+off*H,j.a.scale+off,j.a.sums+off*(H/256)};
++                    else sub.x=j.x+off*H;
++                    run(sub,st);
++                }
++                if(n>1){mark("comm");c::merge(full,hits,hits,false,st);c::merge(full,hits+16,hits+16,false,st);}
++                mark("commit");
++                get_ids<<<1,32,0,st>>>(hits,d_suf_target_32);
++                return;
++            }
++            if(m>16&&!verify_wide){
+                 if(j.a.a){
+                     j.a.a+=(m-16)*H;
+                     j.a.scale+=m-16;
+@@ -620,7 +1163,7 @@ struct Rank: t::Linear {
+             }
+             mark("head");j.w[0]=head;j.base_id=id*head.l.n;
+             if(m>=3){
+-                if(teacher||save||(collect_logits&&head_rows))j.out=logits;
++                if(teacher||save||collect_logits)j.out=logits;
+                 j.head=l::Head::greedy;j.top=reinterpret_cast<l::Hit*>(hits);
+                 run(j,st);
+             }else{
+@@ -820,6 +1363,142 @@ struct Rank: t::Linear {
+         CU(cudaMemcpyAsync(host,out,sizeof(*out),cudaMemcpyDeviceToHost,stream));
+         mark("end");
+     }
++    void round_suffix(){
++        mark("draft");
++        CU(d::append(model,ops,state,w.taps,cache,buf,stream));
++        mark("verify");
++        CU(verify(this,state,buf->ids,buf->target,w.taps,stream));
++        d::commit(state,buf->ids,buf->target,out,stream);
++        CU(publish(this,state,stream));
++        CU(cudaGetLastError());
++        CU(cudaMemcpyAsync(host,out,sizeof(*out),cudaMemcpyDeviceToHost,stream));
++        mark("end");
++    }
++    void round_suffix_32(){
++        mark("draft");
++        CU(d::append(model,ops,state,w.taps,cache,buf,stream));
++        mark("verify");
++        lookup<<<32,512,0,stream>>>(embedding,d_suf_ids_32,w.res,nullptr);
++        verify_wide=true;head_rows=32;
++        engine->shadow(32,stream);
++        verify_wide=false;head_rows=0;
++        k_commit_suffix_32<<<1,1,0,stream>>>(state,d_suf_ids_32,d_suf_target_32,d_suf_out_32);
++        engine->commit(&d_suf_out_32->commit_k,stream);
++        CU(cudaMemcpyAsync(taps_32,w.taps,size_t(5)*32*H*sizeof(B),cudaMemcpyDeviceToDevice,stream));
++        k_slice_taps_32_to_16<<<(5*16*H)/256,256,0,stream>>>(taps_32,w.taps,0);
++        CU(cudaGetLastError());
++        CU(cudaMemcpyAsync(h_suf_out_32,d_suf_out_32,sizeof(SuffixOut32),cudaMemcpyDeviceToHost,stream));
++        mark("end");
++    }
++    void round_sample(){
++        mark("draft");
++        d::Proposal plan{static_cast<float*>(scratch),dp==2?&draft_group:nullptr,
++                         bool(proposal&1),bool(proposal&2),bool(proposal&4),bool(proposal&8)};
++        if(proposal<0){
++            CU(d::append(model,ops,state,w.taps,cache,buf,stream));
++            CU(d::draft16(model,ops,state,cache,buf,stream));
++        }else{
++            CU(d::propose(model,ops,state,w.taps,cache,buf,plan,stream));
++        }
++        mark("verify");
++        CU(verify(this,state,buf->ids,buf->target,w.taps,stream));
++        k_sample_stats_and_cands<<<16,1024,0,stream>>>(logits,V,active_sample_temp,active_sample_min_p,active_sample_top_k,d_sample_stats,d_sample_cands);
++        CU(cudaMemcpyAsync(h_draft_ids,buf->ids,16*sizeof(int),cudaMemcpyDeviceToHost,stream));
++        CU(cudaMemcpyAsync(h_sample_stats,d_sample_stats,16*sizeof(SampleRowStats),cudaMemcpyDeviceToHost,stream));
++        CU(cudaMemcpyAsync(h_sample_cands,d_sample_cands,16*256*sizeof(SampleCand),cudaMemcpyDeviceToHost,stream));
++        CU(cudaGetLastError());
++        mark("end");
++    }
++    void round_suffix_sample(){
++        mark("draft");
++        CU(d::append(model,ops,state,w.taps,cache,buf,stream));
++        mark("verify");
++        CU(verify(this,state,buf->ids,buf->target,w.taps,stream));
++        k_sample_stats_and_cands<<<16,1024,0,stream>>>(logits,V,active_sample_temp,active_sample_min_p,active_sample_top_k,d_sample_stats,d_sample_cands);
++        CU(cudaMemcpyAsync(h_draft_ids,buf->ids,16*sizeof(int),cudaMemcpyDeviceToHost,stream));
++        CU(cudaMemcpyAsync(h_sample_stats,d_sample_stats,16*sizeof(SampleRowStats),cudaMemcpyDeviceToHost,stream));
++        CU(cudaMemcpyAsync(h_sample_cands,d_sample_cands,16*256*sizeof(SampleCand),cudaMemcpyDeviceToHost,stream));
++        CU(cudaGetLastError());
++        mark("end");
++    }
++    bool engram_active() const {return d_engram_qk!=nullptr && ds41_engram.is_loaded() && engram_proj.loaded && ds41_engram_alpha!=0.f;}
++    void prepare_engram_chunk(const std::vector<int>& host_ids,int total_p,int chunk_start,int rows){
++        if(!engram_active())return;
++        const int R=engram_proj.rank;
++        const int D=engram_proj.d_cat;
++        const int max_prefill=env("GLIMMER_ENGRAM_MAX_PREFILL",8192);
++        const bool skip_all=(total_p>max_prefill)&&(chunk_start+rows<=2048?false:(chunk_start>=total_p-2048?false:true));
++        CU(cudaMemsetAsync(d_engram_s,0,size_t(rows)*R*sizeof(float),stream));
++        if(skip_all)return;
++        const int pad_m=ds41_engram.config().pad_mapped;
++        int n_act=0;
++        #pragma omp parallel for schedule(static) if(rows>=16)
++        for(int rr=0;rr<rows;++rr){
++            int gpos=chunk_start+rr;
++            if(gpos>=total_p)continue;
++            if(total_p>max_prefill && gpos>=2048 && gpos<total_p-2048)continue;
++            int raw_g=host_ids[gpos];
++            if(raw_g<0||raw_g>=engram_proj.tok_bridge_len)continue;
++            int raw_d=engram_proj.tok_bridge[raw_g];
++            if(raw_d<0)continue;
++            int32_t mapped_cur=ds41_engram.map_token(raw_d);
++            if(mapped_cur<0||mapped_cur==pad_m)continue;
++            // Rebuild causal 4-token history using dead-token latch
++            int32_t hist[4]={mapped_cur,pad_m,pad_m,pad_m};
++            int slot=1;
++            for(int back=gpos-1;back>=0 && slot<4 && back>=gpos-32;--back){
++                int bg=host_ids[back];
++                if(bg<0||bg>=engram_proj.tok_bridge_len)continue;
++                int bd=engram_proj.tok_bridge[bg];
++                if(bd<0)continue;
++                int32_t bm=ds41_engram.map_token(bd);
++                if(bm<0||bm==pad_m)continue;
++                hist[slot++]=bm;
++            }
++            thread_local std::vector<float> e_buf;
++            e_buf.resize(size_t(D));
++            std::memset(e_buf.data(),0,size_t(D)*sizeof(float));
++            int hits=ds41_engram.lookup_concat(hist,e_buf.data(),ds41_engram_shuffle,20261221ULL);
++            if(hits<=0)continue;
++            double sq=0.0;
++            for(int j=0;j<D;++j)sq+=double(e_buf[j])*double(e_buf[j]);
++            float inv_e=1.f/std::sqrt(float(sq/double(D))+1e-6f);
++            int dst_slot=0;
++            #pragma omp atomic capture
++            dst_slot=n_act++;
++            h_engram_row_idx[dst_slot]=rr;
++            h_engram_inv_e[dst_slot]=inv_e;
++            __half* edst=h_engram_e+size_t(dst_slot)*D;
++            for(int j=0;j<D;++j)edst[j]=__float2half_rn(e_buf[j]);
++        }
++        if(n_act==0)return;
++        const int n_act_pad=((n_act+15)/16)*16;
++        if(n_act_pad>n_act){
++            std::memset(h_engram_e+size_t(n_act)*D,0,size_t(n_act_pad-n_act)*D*sizeof(__half));
++        }
++        CU(cudaMemcpyAsync(d_engram_e,h_engram_e,size_t(n_act_pad)*D*sizeof(__half),cudaMemcpyHostToDevice,stream));
++        CU(cudaMemcpyAsync(d_engram_row_idx,h_engram_row_idx,size_t(n_act)*sizeof(int),cudaMemcpyHostToDevice,stream));
++        CU(cudaMemcpyAsync(d_engram_inv_e,h_engram_inv_e,size_t(n_act)*sizeof(float),cudaMemcpyHostToDevice,stream));
++        k_engram_wmma_gemm<false><<<dim3(R/64,n_act_pad/16),128,0,stream>>>(
++            d_engram_e,d_engram_sk_t,d_engram_row_idx,d_engram_inv_e,d_engram_s,nullptr,n_act,D,R);
++        k_engram_wmma_gemm<true><<<dim3(H/64,n_act_pad/16),128,0,stream>>>(
++            d_engram_e,d_engram_wvt,d_engram_row_idx,nullptr,nullptr,d_engram_v,n_act,D,H);
++    }
++    void sync_draft_kv_32(int count){
++        int p_after=h_suf_out_32->pos;
++        int p_before=p_after-count;
++        d::State s0{0,p_before+16,16,0,0,0};
++        CU(cudaMemcpyAsync(tmp_state_32,&s0,sizeof(s0),cudaMemcpyHostToDevice,stream));
++        CU(d::append(model,ops,tmp_state_32,w.taps,cache,buf,stream));
++        int rem=count-16;
++        d::State s1{0,p_after,rem,0,0,0};
++        CU(cudaMemcpyAsync(tmp_state_32,&s1,sizeof(s1),cudaMemcpyHostToDevice,stream));
++        k_slice_taps_32_to_16<<<(5*16*H)/256,256,0,stream>>>(taps_32,w.taps,16);
++        CU(d::append(model,ops,tmp_state_32,w.taps,cache,buf,stream));
++        k_zero_committed<<<1,1,0,stream>>>(state);
++        CU(cudaGetLastError());
++        CU(cudaStreamSynchronize(stream));
++    }
+     void reset(const vector<int>& ids,int tokens,string precision,string wire_name,int cached=0){
+         use();
+         if(head.l.ggml)mode=bf16;
+@@ -841,11 +1520,12 @@ struct Rank: t::Linear {
+         CU(cudaMemcpy(state,&init,sizeof(init),cudaMemcpyHostToDevice));
+         t::State target{cached,0,0,0};
+         CU(cudaMemcpy(w.state,&target,sizeof(target),cudaMemcpyHostToDevice));
++        if(cfg.qsa.enabled)CU(cudaMemsetAsync(qsa_state.open_sum,0,t::QSA_NL*t::QSA_D*sizeof(float),stream));
+         if(cached)transfer(std::max(0,cached-d::W),cached,true);
+         if(save)CU(cudaMemset(cache,0,5*sizeof(d::Cache)));
+         CU(cudaMemcpy(prompt+cached,ids.data()+cached,(ids.size()-cached)*4,cudaMemcpyHostToDevice));
+         CU(cudaDeviceSynchronize());
+-        pre.reset();early.reset();tail.reset();decode.reset();clear_trace();
++        pre.reset();early.reset();tail.reset();decode.reset();decode_suffix.reset();decode_suffix_32.reset();decode_sample.reset();decode_suffix_sample.reset();clear_trace();
+     }
+     template<class Fn> void capture(std::unique_ptr<Graph>& g,Fn fn){
+         use();g=std::make_unique<Graph>();
+@@ -871,7 +1551,7 @@ struct Case {
+     int width=0,pp_tile=0;
+     string pp_method;
+     void load(){
+-        require(tokens>=2&&tokens<=16384,"invalid output limit");
++        require(tokens>=2&&tokens<=1048576,"invalid output limit");
+         require(topology=="1"||topology=="2"||topology=="4"||topology=="hybrid","invalid topology");
+         require(mode=="serial"||mode=="graph"||(mode=="eager"&&topology=="1"),"invalid mode");
+         std::ifstream f(path);require(bool(f),"missing prompt "+path);
+@@ -879,7 +1559,7 @@ struct Case {
+         for(char& c:text)if(c=='['||c==']'||c==',')c=' ';
+         std::istringstream ss(text);int v;
+         while(ss>>v){require(v>=0&&v<V,"invalid ID");ids.push_back(v);}
+-        require(ss.eof()&&!ids.empty()&&ids.size()+tokens+16<=262144,"invalid ID array");
++        require(ss.eof()&&!ids.empty()&&ids.size()+tokens+16<=1048576,"invalid ID array");
+     }
+ };
+ struct Session {
+@@ -974,7 +1654,7 @@ struct Session {
+         const char* audit=resident?getenv("GLIMMER_STDIO_LOGITS"):nullptr;
+         int cached=0;
+         if(resident&&options->reuse){
+-            int limit=std::min(previous.size(),test.ids.size()-1);
++            int limit=std::min({(int)previous.size(),(int)test.ids.size()-1,ranks[0]->max_history});
+             while(cached<limit&&previous[cached]==test.ids[cached]){
+                 int token=test.ids[cached];
+                 if(token<0){
+@@ -983,6 +1663,7 @@ struct Session {
+                 }
+                 ++cached;
+             }
++            if(ranks[0]->cfg.qsa.enabled)cached=(cached/4)*4;
+         }
+         bool directed=ranks.front()->directed;
+         require(!directed||(mesh.nr==1&&test.mode=="graph"&&!getenv("GLIMMER_TEACHER")&&
+@@ -1028,46 +1709,47 @@ struct Session {
+         int limit=ranks[0]->cfg.bucket;
+         auto bucket=[&](int need){
+             if(!graph||directed||!env("GLIMMER_BUCKETS",1))return limit;
+-            return std::min(limit,need<=512?512:need<=1024?1024:need<=2048?2048:limit);
++            for(int b:{512,1024,2048,4096,8192,16384,32768,65536,131072,262144,524288})
++                if(need<=b)return std::min(limit,b);
++            return limit;
+         };
+-        int live=bucket(p+16);
++        auto pp_step=[&](int need){
++            if(!graph||directed||!env("GLIMMER_BUCKETS",1))return limit;
++            for(int b:{16384,65536,262144,524288,1048576})
++                if(need<=b)return std::min(limit,b);
++            return limit;
++        };
++        int live=bucket(std::min(limit,p+pad+16));
++        bool use_spec_sample=sampling&&drafts&&graph&&!serial&&mesh.nr==1&&env("GLIMMER_SPEC_SAMPLE",1)!=0;
++        bool use_suffix=drafts&&graph&&!serial&&!directed&&mesh.nr==1&&env("GLIMMER_SUFFIX",1)!=0;
++        bool use_suffix32=use_suffix&&!sampling&&!ranks[0]->head.l.ggml&&env("GLIMMER_SUFFIX32",1)!=0&&ranks[0]->batch>=32;
++        const int suf32_min=env("GLIMMER_SUFFIX32_MIN_MATCH",10);
+         auto capture_decode=[&](Rank& r){
+             r.cfg.bucket=live;
++            r.cfg.engram_l1_alpha=0.f;
+             r.engine=std::make_unique<t::Engine>(r.cfg,r.w,r);
+             r.clear_trace();
+             r.profiling=env("GLIMMER_PROFILE",0)>(r.id?1:0);
+-            r.capture(r.decode,[&]{r.round(serial);});
++            if(use_spec_sample){
++                r.active_sample_temp=float(options->temperature);
++                r.active_sample_min_p=float(options->min_p);
++                r.active_sample_top_k=options->top_k;
++                r.capture(r.decode_sample,[&]{r.round_sample();});
++                if(use_suffix)r.capture(r.decode_suffix_sample,[&]{r.round_suffix_sample();});
++            }else{
++                r.capture(r.decode,[&]{r.round(serial);});
++                if(use_suffix)r.capture(r.decode_suffix,[&]{r.round_suffix();});
++                if(use_suffix32)r.capture(r.decode_suffix_32,[&]{r.round_suffix_32();});
++            }
+             r.profiling=false;
+         };
+-        // Empty splits still cost a CTA each. Follow a long prompt with a
+-        // growing grid instead of launching the final one for every chunk.
+         const bool grow=ranks[0]->head.l.ggml&&graph&&limit>8192;
+         auto level=[&](int need){
+-            if(!grow)return limit;
++            if(!grow)return pp_step(need);
+             int k=8192;
+             while(k<need)k+=k/2;
+             return std::min(limit,k);
+         };
+-        int reach=level(cached+(chunks?batch:0)+16);
+-        auto capture_prompt=[&](Rank& r,int from){
+-            r.cfg.bucket=reach;
+-            r.engine=std::make_unique<t::Engine>(r.cfg,r.w,r);
+-            r.early.reset();r.pre.reset();r.tail.reset();
+-            if(from<early)r.capture(r.early,[&]{r.prefill(batch,false,false);});
+-            if(from<chunks&&chunks>early)r.capture(r.pre,[&]{r.prefill(batch,false,(resident&&drafts)||!serial);});
+-            if(tail)r.capture(r.tail,[&]{r.prefill(16,false,(resident&&drafts)||!serial);});
+-        };
+-        each([&](Rank& r){
+-            if(grow){
+-                capture_prompt(r,0);
+-                if(graph)capture_decode(r);
+-                return;
+-            }
+-            if(early)r.capture(r.early,[&]{r.prefill(batch,false,false);});
+-            if(chunks>early)r.capture(r.pre,[&]{r.prefill(batch,false,(resident&&drafts)||!serial);});
+-            if(tail)r.capture(r.tail,[&]{r.prefill(16,false,(resident&&drafts)||!serial);});
+-            if(graph)capture_decode(r);
+-        });
+         std::ofstream trace;
+         if(const char* path=getenv("GLIMMER_AUDIT")){
+             require(mesh.nr==1&&!serial,"draft audit needs a single draft rank");
+@@ -1091,25 +1773,54 @@ struct Session {
+             each([&](Rank& r){r.transfer(saved,end,false);});
+             saved=end;
+         };
+-        for(int i=0;i<chunks+tail;i++){
+-            int need=cached+std::min(i+1,chunks)*batch+std::max(0,i+1-chunks)*16;
+-            if(grow&&need>reach){
+-                reach=level(need);
++        int pp_cap=0;
++        bool early_ready=false,pre_ready=false;
++        for(int i=0;i<chunks;i++){
++            int chunk_start=cached+i*batch;
++            int chunk_end=cached+(i+1)*batch;
++            if(chunk_end>pp_cap){
+                 sync();
+-                each([&](Rank& r){capture_prompt(r,i);});
++                pp_cap=level(chunk_end);
++                early_ready=false;pre_ready=false;
++                each([&](Rank& r){
++                    r.cfg.bucket=pp_cap;
++                    r.cfg.engram_l1_alpha=r.engram_active()?ds41_engram_alpha:0.f;
++                    r.engine=std::make_unique<t::Engine>(r.cfg,r.w,r);
++                });
+             }
+-            each([&](Rank& r){CU((i<early?r.early:i<chunks?r.pre:r.tail)->replay(r.stream));});
++            each([&](Rank& r){if(r.engram_active())r.prepare_engram_chunk(input,p,chunk_start,batch);});
++            if(i<early&&!early_ready){
++                each([&](Rank& r){r.capture(r.early,[&]{r.prefill(batch,false,false);});});
++                early_ready=true;
++            }else if(i>=early&&!pre_ready){
++                each([&](Rank& r){r.capture(r.pre,[&]{r.prefill(batch,false,(resident&&drafts)||!serial);});});
++                pre_ready=true;
++            }
++            each([&](Rank& r){CU((i<early?r.early:r.pre)->replay(r.stream));});
+             capture_taps();
+-            int end=cached+std::min(i+1,chunks)*batch+std::max(0,i+1-chunks)*16;
++            int end=chunk_end;
+             if(resident&&end-saved==d::W)snapshot(end);
+             if(i==0||i%8==7){sync();if(!i)mesh.verify();}
+         }
+         sync();
+-        if(grow)each([&](Rank& r){
+-            r.cfg.bucket=live;
+-            r.engine=std::make_unique<t::Engine>(r.cfg,r.w,r);
+-        });
+         each([&](Rank& r){
++            r.cfg.bucket=live;
++            r.cfg.engram_l1_alpha=r.engram_active()?ds41_engram_alpha:0.f;
++            r.engine=std::make_unique<t::Engine>(r.cfg,r.w,r);
++            if(tail)r.capture(r.tail,[&]{r.prefill(16,false,(resident&&drafts)||!serial);});
++        });
++        for(int i=0;i<tail;i++){
++            int tstart=cached+chunks*batch+i*16;
++            each([&](Rank& r){if(r.engram_active())r.prepare_engram_chunk(input,p,tstart,16);});
++            each([&](Rank& r){CU(r.tail->replay(r.stream));});
++            capture_taps();
++            int end=cached+chunks*batch+(i+1)*16;
++            if(resident&&end-saved==d::W)snapshot(end);
++            if((chunks+i)==0||(chunks+i)%8==7){sync();if(!(chunks+i))mesh.verify();}
++        }
++        sync();
++        each([&](Rank& r){
++            if(r.engram_active())r.prepare_engram_chunk(input,p,cached+chunks*batch+tail*16,last+pad);
+             r.profiling=!r.id&&env("GLIMMER_PP_PROFILE",0);
+             r.mark("verify");r.prefill(last+pad,true,(resident&&drafts)||!serial,pad);
+             // Short tails normally enter the draft ring only in the next
+@@ -1121,6 +1832,7 @@ struct Session {
+             r.profiling=false;
+         });
+         sync();
++        each([&](Rank& r){if(graph)capture_decode(r);});
+         capture_taps();
+         if(mesh.nr>1)cerr<<"prefill complete\n";
+         if(resident){
+@@ -1179,6 +1891,10 @@ struct Session {
+         };
+         first=select(std::min(16,last)-1,first);
+         vector<int> ids{first};int rounds=0;
++        SuffixMatcher matcher;
++        RattleEnergyGate energy;
++        int suffix_rounds=0,suffix_tokens=0;
++        if(use_suffix){matcher.reset(test.ids);matcher.push(first);}
+         bool proceed=emit(&first,1);
+         while(proceed&&int(ids.size())<test.tokens&&ids.back()!=200001&&ids.back()!=200008){
+             int need=p+int(ids.size())-1+(serial?1:16);
+@@ -1187,8 +1903,79 @@ struct Session {
+                 require(live>=need,"decode capacity");
+                 each(capture_decode);
+             }
+-            each([&](Rank& r){if(graph)CU(r.decode->replay(r.stream));else r.round(false);});
++            bool used_suf=false,used_suf32=false;
++            int draft_k=16;
++            if(use_suffix){
++                int mlen=0,avail=0;
++                int req_max=use_suffix32?31:15;
++                if(matcher.draft(req_max,ranks[0]->h_suf_ids_32,mlen,avail)&&energy.allow_probe(mlen,avail)){
++                    used_suf=true;
++                    int can32=(p+int(ids.size())-1+32<=live);
++                    used_suf32=use_suffix32&&(mlen>=suf32_min)&&(avail>=20)&&can32;
++                    draft_k=used_suf32?std::min(32,avail+1):std::min(16,avail+1);
++                }
++            }
++            if(use_spec_sample){
++                auto& r=*ranks[0];
++                r.use();
++                if(used_suf){
++                    CU(cudaMemcpyAsync(r.buf->ids,r.h_suf_ids_32,16*sizeof(int),cudaMemcpyHostToDevice,r.stream));
++                    CU(r.decode_suffix_sample->replay(r.stream));
++                }else{
++                    CU(r.decode_sample->replay(r.stream));
++                }
++                sync();
++                int out_ids_buf[16];
++                int out_count=0,out_stop=0;
++                int rem=test.tokens-int(ids.size());
++                for(int row=0;row<16 && rem>0;++row){
++                    int draft_id=(row<15)?r.h_draft_ids[row+1]:-1;
++                    bool acc=false,need_fb=false;
++                    const auto& st=r.h_sample_stats[row];
++                    int chosen=0;
++                    if(st.cand_count>=0 && st.cand_count<=256){
++                        chosen=options->verify_or_sample_cands(r.h_sample_cands+size_t(row)*256,st.cand_count,st.peak,st.z_sum,draft_id,acc,need_fb);
++                    }else{
++                        need_fb=true;
++                    }
++                    if(need_fb){
++                        scores.resize(V);
++                        CU(cudaMemcpy(scores.data(),r.logits+size_t(row)*V,size_t(V)*sizeof(float),cudaMemcpyDeviceToHost));
++                        chosen=options->verify_or_sample_full(scores,draft_id,acc);
++                    }
++                    out_ids_buf[out_count++]=chosen;
++                    --rem;
++                    if(chosen==200001||chosen==200008||rem<=0){out_stop=1;break;}
++                    if(row==15||!acc)break;
++                }
++                k_commit_sampled<<<1,1,0,r.stream>>>(r.state,out_count,out_ids_buf[out_count-1],out_stop);
++                r.engine->commit(out_count-1,r.stream);
++                if(used_suf){++suffix_rounds;suffix_tokens+=out_count;}
++                energy.update(used_suf,false,out_count,draft_k);
++                if(use_suffix)for(int j=0;j<out_count;++j)matcher.push(out_ids_buf[j]);
++                ids.insert(ids.end(),out_ids_buf,out_ids_buf+out_count);
++                proceed=emit(out_ids_buf,out_count);
++                ++rounds;if(out_stop||!proceed){sync();break;}
++                continue;
++            }
++            if(used_suf){
++                auto& r=*ranks[0];
++                r.use();
++                if(used_suf32){
++                    CU(cudaMemcpyAsync(r.d_suf_ids_32,r.h_suf_ids_32,32*sizeof(int),cudaMemcpyHostToDevice,r.stream));
++                    CU(r.decode_suffix_32->replay(r.stream));
++                }else{
++                    CU(cudaMemcpyAsync(r.buf->ids,r.h_suf_ids_32,16*sizeof(int),cudaMemcpyHostToDevice,r.stream));
++                    CU(r.decode_suffix->replay(r.stream));
++                }
++            }else{
++                each([&](Rank& r){if(graph)CU(r.decode->replay(r.stream));else r.round(false);});
++            }
+             sync();
++            if(used_suf32&&ranks[0]->h_suf_out_32->count>16){
++                ranks[0]->use();
++                ranks[0]->sync_draft_kv_32(ranks[0]->h_suf_out_32->count);
++            }
+             if(!rounds&&!path.empty()&&!serial&&!env("GLIMMER_PP_NO_KV",0)){
+                 for(auto& r:ranks){
+                     r->use();
+@@ -1204,17 +1991,34 @@ struct Session {
+                 trace.close();
+             }
+             if(!ranks[0]->trace.empty())ranks[0]->stages();
+-            auto& a=*ranks[0]->host;
+-            for(auto& r:ranks){
+-                auto& b=*r->host;
+-                require(a.count>0&&a.count<=16&&a.count==b.count&&a.pos==b.pos&&
+-                       std::equal(a.emitted_ids,a.emitted_ids+a.count,b.emitted_ids),"TP result mismatch");
++            int out_count=0,out_stop=0;
++            int* out_ids=nullptr;
++            if(used_suf32){
++                auto& a=*ranks[0]->h_suf_out_32;
++                require(a.count>0&&a.count<=32,"suffix32 result out of range");
++                out_count=a.count;out_stop=a.stop_flag;out_ids=a.emitted_ids;
++            }else{
++                auto& a=*ranks[0]->host;
++                for(auto& r:ranks){
++                    auto& b=*r->host;
++                    require(a.count>0&&a.count<=16&&a.count==b.count&&a.pos==b.pos&&
++                           std::equal(a.emitted_ids,a.emitted_ids+a.count,b.emitted_ids),"TP result mismatch");
++                }
++                out_count=a.count;out_stop=a.stop_flag;out_ids=a.emitted_ids;
+             }
+-            if(sampling)a.emitted_ids[0]=select(0,a.emitted_ids[0]);
+-            ids.insert(ids.end(),a.emitted_ids,a.emitted_ids+a.count);
+-            proceed=emit(a.emitted_ids,a.count);
+-            ++rounds;if(!sampling&&a.stop_flag)break;
++            if(sampling)out_ids[0]=select(0,out_ids[0]);
++            if(used_suf){
++                ++suffix_rounds;
++                suffix_tokens+=out_count;
++            }
++            energy.update(used_suf,used_suf32,out_count,draft_k);
++            if(use_suffix)for(int j=0;j<out_count;++j)matcher.push(out_ids[j]);
++            ids.insert(ids.end(),out_ids,out_ids+out_count);
++            proceed=emit(out_ids,out_count);
++            ++rounds;if(!sampling&&out_stop)break;
+         }
++        if(use_suffix&&env("GLIMMER_SUFFIX_DEBUG",0))
++            cerr<<"suffix rounds="<<suffix_rounds<<"/"<<rounds<<" s16="<<energy.suffix16_rounds<<" s32="<<energy.suffix32_rounds<<" tokens="<<suffix_tokens<<" rattle_chk="<<energy.checks<<" rattle_veto="<<energy.vetoes<<"\n";
+         double end=now();
+         each([&](Rank& r){r.validate(p+ids.size()-1);});mesh.verify();
+         if(directed){
+@@ -1229,7 +2033,12 @@ struct Session {
+             <<"\",\"wire\":\""<<test.wire<<"\",\"prompt\":\""<<std::filesystem::path(test.path).filename().string()
+             <<"\",\"n\":"<<p<<",\"cached_tokens\":"<<cached<<",\"draft_tp\":"<<ranks[0]->dp<<",\"prefill\":"<<batch<<",\"pp_s\":"<<(started-begin)<<",\"setup_s\":"<<(begin-origin)<<",\"wall_s\":"<<(end-origin)<<",\"seconds\":"<<sec
+             <<",\"tok_s\":"<<(sec>0?(ids.size()-1)/sec:0)<<",\"rounds\":"<<rounds<<",\"tau\":"<<double(ids.size()-1)/std::max(rounds,1)
+-            <<",\"ms\":"<<sec*1000/std::max(rounds,1)<<",\"ids\":[";
++            <<",\"ms\":"<<sec*1000/std::max(rounds,1)
++            <<",\"rattle_energy_checks\":"<<energy.checks
++            <<",\"rattle_energy_vetoes\":"<<energy.vetoes
++            <<",\"suffix16_rounds\":"<<energy.suffix16_rounds
++            <<",\"suffix32_rounds\":"<<energy.suffix32_rounds
++            <<",\"ids\":[";
+         for(size_t i=0;i<ids.size();++i)cout<<(i?",":"")<<ids[i];
+         cout<<"]}"<<std::endl;
+     }
+@@ -1280,14 +2089,36 @@ int main(int argc,char** argv){
+         };
+         string path=setting("GLIMMER_CVEC",""),scale=setting("GLIMMER_CVEC_SCALE","1.0");
+         string layers=setting("GLIMMER_CVEC_LAYERS","1:51");
++        string steer_path=setting("GLIMMER_STEER_CVEC",""),steer_scale=setting("GLIMMER_STEER_SCALE","0");
++        string steer_layers=setting("GLIMMER_STEER_LAYERS","26:42");
++        string engram_path=setting("GLIMMER_DS41_ENGRAM","");
++        ds41_engram_proj=setting("GLIMMER_DS41_ENGRAM_PROJ","");
++        ds41_engram_alpha=std::stof(setting("GLIMMER_DS41_ENGRAM_ALPHA","0"));
++        ds41_engram_tau=std::stof(setting("GLIMMER_DS41_ENGRAM_TAU","0.05"));
++        ds41_engram_shuffle=env("GLIMMER_DS41_ENGRAM_SHUFFLE",0)!=0;
++        string qsa_dir=setting("GLIMMER_QSA_DIR","");
++        qsa_host.top_k=env("GLIMMER_QSA_TOPK",2048);
++        qsa_host.pin_recent=env("GLIMMER_QSA_PIN_RECENT",4096);
++        qsa_host.dense_thresh=env("GLIMMER_QSA_DENSE_THRESH",16384);
++        qsa_host.score_rows=env("GLIMMER_QSA_SCORE_ROWS",2);
+         string gguf_path,draft_path;
+         bool serve=false,no_draft=false;
+         double budget=0; // MiB for the whole process on each GPU
++        string extract_pairs,extract_out,cap_prompts,cap_out;
+         int devices=1,capacity=12288;
+         int pos=1;
+         for(int i=1;i<argc;i++){
+             string key=argv[i];
+             if(key=="--serve-stdio")serve=true;
++            else if(key=="--extract-cvec"){
++                require(i+2<argc,"missing --extract-cvec PAIRS_TXT OUT_F32_BIN");
++                extract_pairs=argv[++i];
++                extract_out=argv[++i];
++            }else if(key=="--capture-l1-taps"){
++                require(i+2<argc,"missing --capture-l1-taps PROMPTS_TXT OUT_BIN");
++                cap_prompts=argv[++i];
++                cap_out=argv[++i];
++            }
+ #ifdef GLIMMER_GGUF
+             else if(key=="--gguf"||key=="--draft-gguf"){
+                 require(++i<argc&&std::filesystem::path(argv[i]).extension()==".gguf","expected .gguf path");
+@@ -1316,22 +2147,88 @@ int main(int argc,char** argv){
+             }else if(key=="--cvec"||key=="--cvec-scale"||key=="--cvec-layers"){
+                 require(++i<argc && *argv[i],"missing "+key+" value");
+                 (key=="--cvec"?path:key=="--cvec-scale"?scale:layers)=argv[i];
++            }else if(key=="--steer-cvec"||key=="--steer-scale"||key=="--steer-layers"){
++                require(++i<argc && *argv[i],"missing "+key+" value");
++                (key=="--steer-cvec"?steer_path:key=="--steer-scale"?steer_scale:steer_layers)=argv[i];
++            }else if(key=="--ds41-engram"){
++                require(++i<argc && *argv[i],"missing "+key+" value");
++                engram_path=argv[i];
++            }else if(key=="--ds41-engram-proj"){
++                require(++i<argc && *argv[i],"missing "+key+" value");
++                ds41_engram_proj=argv[i];
++            }else if(key=="--ds41-engram-alpha"){
++                require(++i<argc && *argv[i],"missing "+key+" value");
++                ds41_engram_alpha=std::stof(argv[i]);
++            }else if(key=="--ds41-engram-tau"){
++                require(++i<argc && *argv[i],"missing "+key+" value");
++                ds41_engram_tau=std::stof(argv[i]);
++            }else if(key=="--ds41-engram-shuffle"){
++                require(++i<argc && *argv[i],"missing "+key+" value");
++                ds41_engram_shuffle=std::stoi(argv[i])!=0;
++            }else if(key=="--qsa-dir"){
++                require(++i<argc && *argv[i],"missing "+key+" value");
++                qsa_dir=argv[i];
++            }else if(key=="--qsa-topk"){
++                require(++i<argc && *argv[i],"missing "+key+" value");
++                qsa_host.top_k=std::stoi(argv[i]);
++            }else if(key=="--qsa-pin-recent"){
++                require(++i<argc && *argv[i],"missing "+key+" value");
++                qsa_host.pin_recent=std::stoi(argv[i]);
++            }else if(key=="--qsa-dense-thresh"){
++                require(++i<argc && *argv[i],"missing "+key+" value");
++                qsa_host.dense_thresh=std::stoi(argv[i]);
++            }else if(key=="--qsa-score-rows"){
++                require(++i<argc && *argv[i],"missing "+key+" value");
++                qsa_host.score_rows=std::stoi(argv[i]);
+             }else argv[pos++]=argv[i];
+         }
+         argc=pos;
+         control.load(path,scale,layers);
+-        if(serve?argc!=2:(argc!=3&&argc!=8)){
++        steer_control.load(steer_path,steer_scale,steer_layers);
++        if(!engram_path.empty()){
++            ds41_engram.open(engram_path);
++            if(!ds41_engram_proj.empty()){
++                engram_proj.load(ds41_engram_proj);
++            }
++            cerr<<"ds41_engram loaded rows="<<ds41_engram.config().n_rows
++                <<" dist_dim="<<ds41_engram.config().dist_dim
++                <<" alpha="<<ds41_engram_alpha
++                <<" tau="<<ds41_engram_tau
++                <<" shuffle="<<(ds41_engram_shuffle?1:0)
++                <<" proj="<<(engram_proj.loaded?ds41_engram_proj:"none")
++                <<" bias="<<(engram_proj.loaded?engram_proj.gate_bias:0.f)<<"\n";
++        }
++        if(!qsa_dir.empty()){
++            require(qsa_host.top_k>0&&(qsa_host.top_k%4)==0,"--qsa-topk must be positive multiple of 4");
++            require(qsa_host.pin_recent>=0&&(qsa_host.pin_recent%4)==0,"--qsa-pin-recent must be multiple of 4");
++            qsa_host.load(qsa_dir);
++            cerr<<"kvqsa loaded top_k="<<qsa_host.top_k
++                <<" pin_recent="<<qsa_host.pin_recent
++                <<" dense_thresh="<<qsa_host.dense_thresh
++                <<" score_rows="<<qsa_host.score_rows
++                <<" payload_bytes="<<qsa_host.payload.size()<<"\n";
++        }
++        bool extract_mode=!extract_pairs.empty();
++        bool cap_mode=!cap_prompts.empty();
++        if((serve||extract_mode||cap_mode)?argc!=2:(argc!=3&&argc!=8)){
+             cerr<<"glimmer_runner MODEL_ROOT PLAN.txt | MODEL_ROOT 1|2|4|hybrid serial|graph|eager a8|mix|qad|a16 fp32|bf16 TOKENS IDS.json\n"
+                 <<"glimmer_runner MODEL_ROOT --serve-stdio [--gpus 1|2|4] [--capacity N]\n"
+                 <<"GGUF: --gguf FILE [--draft-gguf FILE | --no-draft] [--max-ctx N] [--kv-type q4|int8|auto] [--vram-budget 12G]\n"
+-                <<"Options: [--cvec FILE.gguf] [--cvec-scale S] [--cvec-layers FIRST:LAST]\n";
++                <<"glimmer_runner MODEL_ROOT --extract-cvec PAIRS_TXT OUT_F32_BIN [--gpus 1] [--capacity N]\n"
++                <<"glimmer_runner MODEL_ROOT --capture-l1-taps PROMPTS_TXT OUT_BIN [--gpus 1] [--capacity N]\n"
++                <<"Options: [--cvec FILE.gguf] [--cvec-scale S] [--cvec-layers FIRST:LAST]\n"
++                <<"         [--steer-cvec FILE.gguf] [--steer-scale S] [--steer-layers FIRST:LAST]\n";
+             return 2;
+         }
+         vector<Case> tests;int cap=32;
+-        if(serve){
++        if(extract_mode||cap_mode){
++            require(devices==1,"--extract-cvec/--capture-l1-taps requires --gpus 1");
++            require(capacity>=32&&capacity<=1048576,"invalid capacity");
++        }else if(serve){
+             require(devices==1||devices==2||devices==4,"invalid device count");
+-            require(capacity>=32&&capacity<=262144,
+-                    "capacity must be in [32,262144]; TP1 global KV uses 4160 bytes/token");
++            require(capacity>=32&&capacity<=1048576,
++                    "capacity must be in [32,1048576]; TP1 default global KV uses 4160 bytes/token "
++                    "plus bounded split workspace (gtile=32 at >256 splits)");
+             require(!getenv("GLIMMER_TEACHER")&&!getenv("GLIMMER_AUDIT")&&!getenv("GLIMMER_PP_SAVE")
+                     &&!env("GLIMMER_REPLAY_ACCEPTANCE",0),"disable diagnostics for stdio");
+             if(devices>1)setenv("GLIMMER_DRAFT_TP","2",0);
+@@ -1346,7 +2243,7 @@ int main(int argc,char** argv){
+                 tests.push_back(row);
+             }
+         }else tests.push_back({argv[2],argv[3],argv[4],argv[5],argv[7],std::stoi(argv[6])});
+-        require(serve||!tests.empty(),"no tests");
++        require(serve||extract_mode||cap_mode||!tests.empty(),"no tests");
+         for(auto& t:tests){t.load();cap=std::max(cap,int(t.ids.size())+t.tokens+16);}
+         double started=now();
+         bool need_draft=(serve&&!no_draft)||std::any_of(tests.begin(),tests.end(),[](const Case& t){
+@@ -1360,6 +2257,129 @@ int main(int argc,char** argv){
+         if(budget>0||(getenv("GLIMMER_KV")&&string(getenv("GLIMMER_KV"))=="auto"))
+             fit_memory(wt,dr,serve?devices:0,serve?capacity:cap,tests,budget);
+ #endif
++        if(extract_mode){
++            std::ifstream pf(extract_pairs);
++            require(bool(pf),"cannot open --extract-cvec pairs file: "+extract_pairs);
++            Session session(1,false,wt,dr,capacity);
++            auto& r=*session.ranks[0];
++            r.use();
++            r.mode=Rank::int8;r.wire=c::Wire::FP32;
++            r.cfg.bucket=capacity;r.cfg.no_quant=false;r.cfg.no_row_quant=false;r.cfg.wide_a8=false;
++            r.skip_head=true;
++            float* d_cvec_acc=r.mem.alloc<float>(size_t(51)*H);
++            CU(cudaMemset(d_cvec_acc,0,size_t(51)*H*sizeof(float)));
++            t::Engine eng(r.cfg,r.w,r);
++            int seqs=0;
++            int64_t pos_rows=0;
++            string line;
++            while(std::getline(pf,line)){
++                if(line.empty())continue;
++                std::istringstream ss(line);
++                int sign=0,pref=0,real_len=0;
++                require(bool(ss>>sign>>pref>>real_len),"bad extract-cvec header");
++                require(sign==1||sign==-1,"extract-cvec sign must be 1 or -1");
++                vector<int> ids;int tok=0;
++                while(ss>>tok){require(tok>=0&&tok<V,"invalid token id in extract-cvec");ids.push_back(tok);}
++                int padded_len=int(ids.size());
++                require(real_len>=1&&padded_len>=real_len&&padded_len<=capacity&&pref>=0&&pref<real_len,"bad extract-cvec lengths");
++                t::State zero{0,0,0,0};
++                CU(cudaMemcpyAsync(r.w.state,&zero,sizeof(zero),cudaMemcpyHostToDevice,r.stream));
++                CU(cudaMemcpyAsync(r.prompt,ids.data(),size_t(padded_len)*sizeof(int),cudaMemcpyHostToDevice,r.stream));
++                for(int off=0;off<padded_len;off+=16){
++                    int m=std::min(16,padded_len-off);
++                    require(m>=3&&m<=16,"extract-cvec chunk must satisfy 3<=m<=16");
++                    int start=std::max(0,pref-off);
++                    int end_r=std::min(m,std::max(0,real_len-off));
++                    int nrows=std::max(0,end_r-start);
++                    eng.set_cvec_capture(d_cvec_acc,start,nrows,float(sign));
++                    lookup<<<m,512,0,r.stream>>>(r.embedding,r.prompt,r.w.res,r.w.state);
++                    eng.shadow(m,r.stream);
++                    eng.commit(m-1,r.stream);
++                    if(sign>0)pos_rows+=nrows;
++                }
++                ++seqs;
++                if(seqs%100==0)cerr<<"[extract-cvec] seqs="<<seqs<<" pos_rows="<<pos_rows<<"\n";
++            }
++            r.sync();
++            require(seqs>0&&pos_rows>0,"extract-cvec produced zero rows");
++            vector<float> host_acc(size_t(51)*H);
++            CU(cudaMemcpy(host_acc.data(),d_cvec_acc,host_acc.size()*sizeof(float),cudaMemcpyDeviceToHost));
++            double inv=1.0/double(pos_rows);
++            for(auto& v:host_acc)v=float(double(v)*inv);
++            std::ofstream outf(extract_out,std::ios::binary);
++            require(bool(outf),"cannot open --extract-cvec output: "+extract_out);
++            outf.write(reinterpret_cast<const char*>(host_acc.data()),host_acc.size()*sizeof(float));
++            outf.close();
++            require(bool(outf),"failed writing --extract-cvec output");
++            cout<<"EXTRACT_CVEC_OK seqs="<<seqs<<" pos_rows="<<pos_rows<<std::endl;
++            return 0;
++        }
++        if(cap_mode){
++            std::ifstream pf(cap_prompts);
++            require(bool(pf),"cannot open --capture-l1-taps file: "+cap_prompts);
++            Session session(1,false,wt,dr,capacity);
++            auto& r=*session.ranks[0];
++            r.use();
++            r.mode=Rank::int8;r.wire=c::Wire::FP32;
++            r.cfg.bucket=capacity;r.cfg.no_quant=false;r.cfg.no_row_quant=false;r.cfg.wide_a8=false;
++            r.skip_head=true;
++            r.cfg.engram_l1_alpha=0.f;
++            B* d_tap=r.mem.alloc<B>(size_t(16)*H);
++            std::vector<B> h_tap_b(size_t(16)*H);
++            std::vector<int32_t> all_ids;
++            std::vector<uint16_t> all_h_f16;
++            t::Engine eng(r.cfg,r.w,r);
++            eng.set_l1_tap_capture(d_tap);
++            string line;
++            int seqs=0;
++            while(std::getline(pf,line)){
++                if(line.empty())continue;
++                std::istringstream ss(line);
++                int real_len=0;
++                require(bool(ss>>real_len),"bad capture-l1-taps line");
++                vector<int> ids;int tok=0;
++                while(ss>>tok){require(tok>=0&&tok<V,"invalid token id in capture-l1-taps");ids.push_back(tok);}
++                int padded_len=int(ids.size());
++                require(real_len>=1&&padded_len>=real_len&&padded_len<=capacity,"bad capture-l1-taps lengths");
++                t::State zero{0,0,0,0};
++                CU(cudaMemcpyAsync(r.w.state,&zero,sizeof(zero),cudaMemcpyHostToDevice,r.stream));
++                CU(cudaMemcpyAsync(r.prompt,ids.data(),size_t(padded_len)*sizeof(int),cudaMemcpyHostToDevice,r.stream));
++                for(int off=0;off<padded_len;off+=16){
++                    int m=std::min(16,padded_len-off);
++                    require(m>=3&&m<=16,"capture-l1-taps chunk must satisfy 3<=m<=16");
++                    lookup<<<m,512,0,r.stream>>>(r.embedding,r.prompt,r.w.res,r.w.state);
++                    eng.shadow(m,r.stream);
++                    eng.commit(m-1,r.stream);
++                    int take=std::min(m,std::max(0,real_len-off));
++                    if(take>0){
++                        CU(cudaMemcpyAsync(h_tap_b.data(),d_tap,size_t(take)*H*sizeof(B),cudaMemcpyDeviceToHost,r.stream));
++                        r.sync();
++                        size_t base_sz=all_h_f16.size();
++                        all_h_f16.resize(base_sz+size_t(take)*H);
++                        for(int rr=0;rr<take;++rr){
++                            all_ids.push_back(ids[off+rr]);
++                            for(int c=0;c<H;++c){
++                                float fv=__bfloat162float(h_tap_b[size_t(rr)*H+c]);
++                                all_h_f16[base_sz+size_t(rr)*H+c]=__half_as_ushort(__float2half_rn(fv));
++                            }
++                        }
++                    }
++                }
++                ++seqs;
++            }
++            require(!all_ids.empty(),"capture-l1-taps produced zero rows");
++            std::ofstream outf(cap_out,std::ios::binary);
++            require(bool(outf),"cannot open --capture-l1-taps output: "+cap_out);
++            uint32_t n_tok=uint32_t(all_ids.size()),h_dim=uint32_t(H);
++            outf.write(reinterpret_cast<const char*>(&n_tok),4);
++            outf.write(reinterpret_cast<const char*>(&h_dim),4);
++            outf.write(reinterpret_cast<const char*>(all_ids.data()),size_t(n_tok)*4);
++            outf.write(reinterpret_cast<const char*>(all_h_f16.data()),all_h_f16.size()*2);
++            outf.close();
++            require(bool(outf),"failed writing --capture-l1-taps output");
++            cout<<"CAPTURE_L1_TAPS_OK seqs="<<seqs<<" n_tok="<<n_tok<<std::endl;
++            return 0;
++        }
+         if(serve){
+             Session session(devices,false,wt,dr,capacity);
+             cout<<"{\"ready\":true,\"capacity\":"<<capacity<<"}"<<std::endl;
+@@ -1381,7 +2401,7 @@ int main(int argc,char** argv){
+                     cout<<"{\"image_bytes\":"<<bytes<<"}"<<std::endl;
+                     if(!std::cin.read(reinterpret_cast<char*>(options.image.data()),bytes))break;
+                 }
+-                if(options.temperature>0||no_draft)request.mode="serial";
++                if(no_draft||(options.temperature>0&&(devices>1||!env("GLIMMER_SPEC_SAMPLE",1))))request.mode="serial";
+                 session.run(request,&options);
+             }
+             return 0;
+diff --git c/engine/src/glimmer15/runner/request.cpp w/engine/src/glimmer15/runner/request.cpp
+index 2c18c6f79..9689d9a30 100644
+--- c/engine/src/glimmer15/runner/request.cpp
++++ w/engine/src/glimmer15/runner/request.cpp
+@@ -34,7 +34,7 @@ bool parse_request(const std::string& line,int capacity,int vocab,
+     auto& input=j.at("ids");
+     auto& limit=j.at("max_tokens");
+     if(!input.is_array() || input.empty() || !limit.is_number_unsigned() ||
+-       limit.get<uint64_t>()<1 || limit.get<uint64_t>()>16384) return false;
++       limit.get<uint64_t>()<1 || limit.get<uint64_t>()>uint64_t(capacity)) return false;
+     tokens=limit.get<int>();
+     if(input.size()+tokens+16>size_t(capacity)) return false;
+     ids.clear();
+@@ -54,6 +54,50 @@ bool parse_request(const std::string& line,int capacity,int vocab,
+ 
+ // Input scores have already been rounded and soft-capped by the target.
+ int Options::sample(const std::vector<float>& logits){
++    bool acc=false;
++    return verify_or_sample_full(logits,-1,acc);
++}
++
++static int sample_from_weights(std::vector<int>& ids,std::vector<double>& weights,
++                               int draft_id,std::mt19937_64& rng,bool& accepted){
++    double total=0;
++    for(double w:weights)total+=w;
++    if(total<=0 || ids.empty()){accepted=true;return draft_id>=0?draft_id:0;}
++    double p_d=0;
++    int d_idx=-1;
++    if(draft_id>=0){
++        for(size_t i=0;i<ids.size();++i){
++            if(ids[i]==draft_id){d_idx=int(i);p_d=weights[i]/total;break;}
++        }
++        double u=std::uniform_real_distribution<double>(0.0,1.0)(rng);
++        if(u<p_d){accepted=true;return draft_id;}
++        accepted=false;
++        double rem=total-(d_idx>=0?weights[d_idx]:0.0);
++        if(rem<=0)return draft_id;
++        if(d_idx>=0)weights[d_idx]=0.0;
++        double draw=std::uniform_real_distribution<double>(0.0,rem)(rng);
++        double acc=0;
++        int last=ids[0];
++        for(size_t i=0;i<ids.size();++i){
++            if(weights[i]<=0)continue;
++            last=ids[i];
++            acc+=weights[i];
++            if(draw<acc)return last;
++        }
++        return last;
++    }
++    accepted=true;
++    double draw=std::uniform_real_distribution<double>(0.0,total)(rng);
++    double acc=0;
++    int last=ids.back();
++    for(size_t i=0;i<ids.size();++i){
++        acc+=weights[i];
++        if(draw<acc)return ids[i];
++    }
++    return last;
++}
++
++int Options::verify_or_sample_full(const std::vector<float>& logits,int draft_id,bool& accepted){
+     std::vector<int> ids(logits.size());
+     std::iota(ids.begin(),ids.end(),0);
+     auto better=[&](int a,int b){
+@@ -69,15 +113,81 @@ int Options::sample(const std::vector<float>& logits){
+         ids.erase(std::remove_if(ids.begin(),ids.end(),[&](int i){return logits[i]<cutoff;}),ids.end());
+     }
+     if(top_p<1)std::sort(ids.begin(),ids.end(),better);
+-    std::vector<double> cdf;
+-    cdf.reserve(ids.size());
++    std::vector<double> w;
++    w.reserve(ids.size());
+     double total=0;
+     for(int i:ids){
+-        total+=std::exp((logits[i]-peak)/temperature);
+-        cdf.push_back(total);
++        double wi=std::exp((logits[i]-peak)/temperature);
++        total+=wi;
++        w.push_back(wi);
+     }
+-    auto end=std::lower_bound(cdf.begin(),cdf.end(),total*top_p);
+-    double draw=std::uniform_real_distribution<double>(0,*end)(rng);
+-    return ids[std::upper_bound(cdf.begin(),end,draw)-cdf.begin()];
++    if(top_p<1){
++        double target=total*top_p;
++        double run=0;
++        size_t keep=0;
++        for(;keep<ids.size();++keep){
++            run+=w[keep];
++            if(run>=target){++keep;break;}
++        }
++        keep=std::max<size_t>(1,std::min(keep,ids.size()));
++        ids.resize(keep);
++        w.resize(keep);
++    }
++    return sample_from_weights(ids,w,draft_id,rng,accepted);
++}
++
++int Options::verify_or_sample_cands(const SampleCand* cands,int count,float peak,double full_z_sum,
++                                    int draft_id,bool& accepted,bool& need_fallback){
++    need_fallback=false;
++    if(count<0 || count>256){need_fallback=true;accepted=false;return 0;}
++    if(top_k>0 && min_p<=0 && count<top_k){need_fallback=true;accepted=false;return 0;}
++    if(count==0){need_fallback=true;accepted=false;return 0;}
++
++    std::vector<SampleCand> buf(cands,cands+count);
++    auto better=[&](const SampleCand& a,const SampleCand& b){
++        return a.logit==b.logit?a.id<b.id:a.logit>b.logit;
++    };
++    std::sort(buf.begin(),buf.end(),better);
++
++    if(top_k>0 && size_t(top_k)<buf.size())buf.resize(top_k);
++    if(min_p>0){
++        double cutoff=double(peak)+temperature*std::log(min_p);
++        buf.erase(std::remove_if(buf.begin(),buf.end(),[&](const SampleCand& c){return double(c.logit)<cutoff;}),buf.end());
++    }
++    if(buf.empty()){need_fallback=true;accepted=false;return 0;}
++
++    std::vector<int> ids;
++    std::vector<double> w;
++    ids.reserve(buf.size());
++    w.reserve(buf.size());
++    double cand_total=0;
++    for(const auto& c:buf){
++        double wi=std::exp((double(c.logit)-double(peak))/temperature);
++        ids.push_back(c.id);
++        w.push_back(wi);
++        cand_total+=wi;
++    }
++
++    const bool exact_total_known=(top_k>0 || min_p>0);
++    double ref_total=exact_total_known?cand_total:full_z_sum;
++    if(!exact_total_known && top_p<1 && cand_total<top_p*ref_total){
++        need_fallback=true;accepted=false;return 0;
++    }
++    if(!exact_total_known && top_p>=1 && cand_total<0.999999*ref_total){
++        need_fallback=true;accepted=false;return 0;
++    }
++    if(top_p<1){
++        double target=ref_total*top_p;
++        double run=0;
++        size_t keep=0;
++        for(;keep<ids.size();++keep){
++            run+=w[keep];
++            if(run>=target){++keep;break;}
++        }
++        keep=std::max<size_t>(1,std::min(keep,ids.size()));
++        ids.resize(keep);
++        w.resize(keep);
++    }
++    return sample_from_weights(ids,w,draft_id,rng,accepted);
+ }
+ }
+diff --git c/engine/src/glimmer15/runner/request.hpp w/engine/src/glimmer15/runner/request.hpp
+index b46513e83..8bb03b0d1 100644
+--- c/engine/src/glimmer15/runner/request.hpp
++++ w/engine/src/glimmer15/runner/request.hpp
+@@ -5,6 +5,10 @@
+ #include <vector>
+ 
+ namespace glimmer {
++struct SampleCand {
++    int id;
++    float logit;
++};
+ struct Options {
+     bool stream=false, feedback=false, reuse=true;
+     double temperature=0, top_p=1, min_p=0;
+@@ -12,6 +16,9 @@ struct Options {
+     std::vector<uint16_t> image;
+     std::mt19937_64 rng;
+     int sample(const std::vector<float>& logits);
++    int verify_or_sample_cands(const SampleCand* cands,int count,float peak,double full_z_sum,
++                               int draft_id,bool& accepted,bool& need_fallback);
++    int verify_or_sample_full(const std::vector<float>& logits,int draft_id,bool& accepted);
+ };
+ bool parse_request(const std::string& line,int capacity,int vocab,
+                    std::vector<int>& ids,int& tokens,Options* options=nullptr);
+diff --git c/engine/src/glimmer15/tests/test_requests.cpp w/engine/src/glimmer15/tests/test_requests.cpp
+index 54263e4c7..ff11f7128 100644
+--- c/engine/src/glimmer15/tests/test_requests.cpp
++++ w/engine/src/glimmer15/tests/test_requests.cpp
+@@ -1,7 +1,10 @@
+ #include "runner/request.hpp"
+ #include "runner/control.hpp"
++#include <algorithm>
++#include <cmath>
+ #include <iostream>
+ #include <stdexcept>
++#include <vector>
+ 
+ int main() try {
+     std::vector<int> ids;
+@@ -54,6 +57,75 @@ int main() try {
+         catch(const std::runtime_error&) { continue; }
+         throw std::runtime_error("invalid layer range accepted");
+     }
++    if(!glimmer::parse_request(R"({"ids":[0,1],"max_tokens":131072})",1048576,202048,ids,tokens) ||
++       tokens!=131072 || ids!=std::vector<int>{0,1})
++        throw std::runtime_error("131k output budget");
++
++    // Lossless speculative sampling statistical equivalence test (temp=0.8, top_k=20, top_p=0.95, min_p=0.01)
++    {
++        std::vector<float> logits(64, -10.0f);
++        logits[0] = 3.2f; logits[1] = 2.6f; logits[2] = 2.1f; logits[3] = 1.4f;
++        logits[4] = 0.8f; logits[5] = 0.1f; logits[6] = -0.3f; logits[7] = -1.2f;
++        const double temp = 0.8, top_p = 0.95, min_p = 0.01;
++        const int top_k = 20;
++        // Compute exact analytical distribution matching Options::sample
++        std::vector<int> ord(logits.size());
++        for(size_t i=0;i<ord.size();++i) ord[i]=int(i);
++        std::sort(ord.begin(), ord.end(), [&](int a,int b){return logits[a]==logits[b]?a<b:logits[a]>logits[b];});
++        ord.resize(top_k);
++        double peak = logits[ord[0]];
++        double cutoff = peak + temp * std::log(min_p);
++        std::vector<int> filt;
++        std::vector<double> ws;
++        double sumw = 0;
++        for(int idx:ord){
++            if(logits[idx] >= cutoff){
++                double w = std::exp((logits[idx]-peak)/temp);
++                filt.push_back(idx);
++                ws.push_back(w);
++                sumw += w;
++            }
++        }
++        double run = 0;
++        size_t keep = 0;
++        for(; keep<filt.size(); ++keep){ run += ws[keep]; if(run >= sumw * top_p){ ++keep; break; } }
++        keep = std::max<size_t>(1, std::min(keep, filt.size()));
++        filt.resize(keep); ws.resize(keep);
++        double norm = 0; for(double w:ws) norm += w;
++        std::vector<double> exact_p(logits.size(), 0.0);
++        for(size_t i=0;i<filt.size();++i) exact_p[filt[i]] = ws[i] / norm;
++
++        std::vector<glimmer::SampleCand> cands;
++        double full_z = 0;
++        for(size_t i=0;i<logits.size();++i){
++            full_z += std::exp((double(logits[i])-peak)/temp);
++            if(logits[i] >= cutoff) cands.push_back({int(i), logits[i]});
++        }
++
++        const int N = 200000;
++        for(int draft_id : {0, 3, 55}){
++            glimmer::Options opt;
++            opt.temperature = temp; opt.top_k = top_k; opt.top_p = top_p; opt.min_p = min_p;
++            opt.rng.seed(123456ULL + draft_id);
++            std::vector<int> cnt_full(logits.size(), 0), cnt_cand(logits.size(), 0);
++            for(int i=0;i<N;++i){
++                bool acc=false, fb=false;
++                cnt_full[opt.verify_or_sample_full(logits, draft_id, acc)]++;
++                int cid = opt.verify_or_sample_cands(cands.data(), int(cands.size()), float(peak), full_z, draft_id, acc, fb);
++                if(fb) throw std::runtime_error("unexpected cand fallback");
++                cnt_cand[cid]++;
++            }
++            double max_err_f = 0, max_err_c = 0;
++            for(size_t v=0;v<logits.size();++v){
++                max_err_f = std::max(max_err_f, std::fabs(double(cnt_full[v])/N - exact_p[v]));
++                max_err_c = std::max(max_err_c, std::fabs(double(cnt_cand[v])/N - exact_p[v]));
++            }
++            if(max_err_f >= 0.004 || max_err_c >= 0.004){
++                std::cerr<<"spec sample err draft="<<draft_id<<" full="<<max_err_f<<" cand="<<max_err_c<<"\n";
++                throw std::runtime_error("lossless spec sampling distribution mismatch");
++            }
++        }
++    }
+     std::cout<<"request tests passed\n";
+     return 0;
+ } catch(const std::exception& e) {

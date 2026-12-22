@@ -1,0 +1,30 @@
+{
+  "greedy_arith": {
+    "ctok": 468,
+    "ptok": 180,
+    "sec": 3.67,
+    "tps": 136.29,
+    "preview": "The sum of the first $n$ squares is given by the closed-form formula\n\n$$\\sum_{k=1}^{n} k^{2} = \\frac"
+  },
+  "spec_t10": {
+    "ctok": 1024,
+    "ptok": 167,
+    "sec": 12.57,
+    "tps": 82.88,
+    "preview": ""
+  },
+  "code_edit_suffix": {
+    "ctok": 1416,
+    "ptok": 1459,
+    "sec": 5.82,
+    "tps": 334.33,
+    "preview": "```python\ndef handler_0(x: int, y: int) -> int:\n    return (x * 3 + y * 7) % 1009\n\ndef handler_1(x: "
+  },
+  "needle_64k": {
+    "ctok": 512,
+    "ptok": 67385,
+    "sec": 75.96,
+    "tps": 95.57,
+    "preview": ""
+  }
+}

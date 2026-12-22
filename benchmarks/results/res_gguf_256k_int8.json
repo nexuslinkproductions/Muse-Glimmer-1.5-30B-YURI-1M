@@ -1,0 +1,50 @@
+{
+  "greedy_low_code": {
+    "ctok": 1024,
+    "ptok": 174,
+    "sec": 5.48,
+    "tps": 193.3,
+    "pp_tps": 994.1,
+    "preview": "Here is a complete, type-annotated implementation of Dijkstra's shortest path algorithm using `heapq`:\n\n```python\nimport"
+  },
+  "greedy_high_code": {
+    "ctok": 2048,
+    "ptok": 174,
+    "sec": 13.74,
+    "tps": 150.07,
+    "pp_tps": 1270.5,
+    "preview": ""
+  },
+  "spec_t10_rbtree": {
+    "ctok": 1536,
+    "ptok": 165,
+    "sec": 13.55,
+    "tps": 113.54,
+    "pp_tps": 645.5,
+    "preview": ""
+  },
+  "spec_t06_sql": {
+    "ctok": 1536,
+    "ptok": 175,
+    "sec": 12.65,
+    "tps": 121.84,
+    "pp_tps": 555.4,
+    "preview": ""
+  },
+  "code_edit_suffix": {
+    "ctok": 1364,
+    "ptok": 1459,
+    "sec": 4.23,
+    "tps": 441.06,
+    "pp_tps": 1240.5,
+    "preview": "def handler_0(x: int, y: int) -> int:\n    return (x * 3 + y * 7) % 1009\n\ndef handler_1(x: int, y: int) -> int:\n    retur"
+  },
+  "pf16k": {
+    "ctok": 71,
+    "ptok": 29575,
+    "sec": 18.78,
+    "tps": 138.72,
+    "pp_tps": 1612.9,
+    "preview": "77419"
+  }
+}

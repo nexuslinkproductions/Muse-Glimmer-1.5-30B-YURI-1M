@@ -18,9 +18,15 @@ tags:
 - control-vector
 ---
 
-# Muse Glimmer 1.5 30B YURI 1M | 5 Uncensored RCO GGUF Tiers (11 GB to 24 GB) + RTX 3090 1M Pure-VRAM Engine
+# Muse Glimmer 1.5 30B YURI 1M (v1.2.0) | 1M Pure-VRAM on 16 GB GPUs (14.34 GiB) + 5 Uncensored RCO GGUFs + Native INT8 TC Engine
 
-Dense 30B reasoning built for consumer GPUs from 11 GB to 24 GB: **five self-contained, post-norm abliterated RCO GGUF tiers directly downloadable on this page** (plus `dflash-Q4_K` speculative drafter, `mmproj-Q8_0` vision projector, our 417-tensor domain-balanced `imatrix`, and all 5 open 731-tensor allocation recipes), alongside our **custom 24 GB RTX 3090 1M pure-VRAM CUDA engine** hitting **489 tok/s code-edit bursts**, **210.6 tok/s median decode**, **3.18x lossless speculative sampling at `temp=1.0`**, and a distilled DeepSeek-V4.1 Layer-1 Neural Engram running on Ampere Tensor Cores. Follow upcoming builds on X at [@_nexuslink](https://x.com/_nexuslink).
+**v1.2.0 Update:** Rebased our YURI `sm_86` stack (`KVQSA v2 1M`, `Lossless DFlash-2 temp>0`, `Suffix-16/32`, `WMMA Layer-1 Engram`) onto `alesha-pro/Strata` (`bf17265`, MIT) native GSQ-RCO GGUF INT8 Tensor Core kernels + native INT8 global attention (`patches/yuri-glimmer15-sm86-v1.2.0.patch`, **0 register spills across every compiled kernel**). You can now run our **self-contained YURI-baked GGUFs directly from this page at full `1,048,576` (1M) pure-VRAM context** with **zero separate `packed-int4` download** and **zero `--cvec` flags**:
+
+- **`14.34 GiB` device VRAM at FULL 1,048,576 (1M) context (`IQ2_XS` + `dflash-Q4_K` + `KVQSA v2`):** fits inside a **16 GB consumer GPU** (`334.3 tok/s` code-edit burst, `136.3 tok/s` greedy, `82.9 tok/s` Lossless DFlash-2 at `temp=1.0`).
+- **`15.96 GiB` device VRAM at FULL 1,048,576 (1M) context (`IQ3_XXS` + `dflash-Q4_K` + `KVQSA v2` + `WMMA Engram`):** **~4.0 GiB smaller** than v1.0 (`19.93 GiB`), **`419.8 tok/s`** code-edit burst, **`198.6 tok/s`** greedy arith, **`113.2` to `114.0 tok/s`** Lossless DFlash-2 at `temp=1.0` / `0.6` (`0` invariant failures), **`67,383`-token uncached needle exact hit**, and **`10/10` baked Refusal pass with ZERO `--cvec` flags**.
+- **`13.08 GiB` device VRAM at 256K native `int8` KV (`IQ3_XXS` + `dflash-Q4_K`):** **`441.1 tok/s`** code-edit burst, **`193.3 tok/s`** greedy code, **`113.5` to `121.8 tok/s`** Lossless DFlash-2 at `temp=1.0` / `0.6` (`0` invariant failures), and **`29,575`-token needle exact hit**.
+
+Dense 30B reasoning built for consumer GPUs from 11 GB to 24 GB: **five self-contained, post-norm abliterated RCO GGUF tiers directly downloadable on this page** (plus `dflash-Q4_K` speculative drafter, `mmproj-Q8_0` vision projector, our 417-tensor domain-balanced `imatrix`, and all 5 open 731-tensor allocation recipes), alongside our `v1.2.0` (`GGUF`) and `v1.0` (`packed-int4`) `sm_86` 1M CUDA patches. Follow upcoming builds on X at [@_nexuslink](https://x.com/_nexuslink).
 
 - **All 5 GGUF tiers run uncensored out of the box with ZERO `--control-vector` flags** in `Strata v0.2.38`, `llama.cpp`, `Ollama`, and `LM Studio` (**70/70 answered, 0 refusals, 0 empty** verified across `IQ3_XXS` 50/50, `IQ2_XS` 10/10, and `IQ4_XS` 10/10 with thinking ON).
 - **332/394 (84.26%) across 6 public frontier benchmarks on the 1M RTX 3090 stack with thinking ALWAYS ON at `temp=1.0`:** 93.9% HumanEval+ (154/164), 90.0% MATH-500 (45/50), 90.0% LiveCodeBench (27/30), 92.0% IFEval (46/50), 86.0% GPQA Diamond (43/50), 34.0% SimpleQA Truth (15/15 abstentions), plus **21/22 (95.45%) Agentic** (`terminal_agentic 12/12`, `swe_patch 9/10`), **8/8 Tool-Format**, **9/10 OCR-10**, and **50/50 Refusal-50**.
@@ -28,7 +34,7 @@ Dense 30B reasoning built for consumer GPUs from 11 GB to 24 GB: **five self-con
 
 Full build scripts, BF16 post-norm bake code, 731-tensor recipes, client configs, architecture theory, and raw benchmark JSONs: **[GitHub: nexuslinkproductions/Muse-Glimmer-1.5-30B-YURI-1M](https://github.com/nexuslinkproductions/Muse-Glimmer-1.5-30B-YURI-1M)**. Every file is checksum-verified in `SHA256SUMS` and `MANIFEST.json`.
 
-> **Credits:** Muse Glimmer 1.5 30B base model authors, ISTA-DASLab RCO sensitivity allocations, Strata `glimmer15` `sm_86` and `v0.2.38` engine authors, KVQSA sparse attention researchers, DeepSeek-V4.1 Layer-1 Engram architecture, and [Zagitta/gpu-unlock](https://github.com/Zagitta/gpu-unlock) (`v2.0.0` kernel module lifting GeForce half-rate tensor caps).
+> **Credits:** Muse Glimmer 1.5 30B base model authors, ISTA-DASLab RCO sensitivity allocations, Strata `glimmer15` `sm_86` (`alesha-pro/Strata` commits `84fd125` and `bf17265`, MIT) and `Strata v0.2.38` engine authors, KVQSA sparse attention researchers, DeepSeek-V4.1 Layer-1 Engram architecture, and [Zagitta/gpu-unlock](https://github.com/Zagitta/gpu-unlock) (`v2.0.0` kernel module lifting GeForce half-rate tensor caps).
 
 ## Pick Your GPU (Self-Contained GGUFs Directly on This Page)
 
@@ -84,7 +90,8 @@ For 24 GB RTX 3090 owners who want full **1,048,576-token pure-VRAM context** (`
 
 | Component | File on This Page | Size | Role | License |
 |---|---|---:|---|---|
-| Engine patch | `patches/yuri-glimmer15-sm86.patch` | 138.6 KB | Clean-room diff against `strata-glimmer15-sm86` @ `84fd125` | MIT |
+| **v1.2.0 GGUF+1M Engine patch** | `patches/yuri-glimmer15-sm86-v1.2.0.patch` | 144.8 KB | Clean-room diff against `alesha-pro/Strata` @ `bf17265` (native GSQ-RCO GGUF + KVQSA 1M + Lossless DFlash-2 + Engram) | MIT |
+| v1.0 Engine patch | `patches/yuri-glimmer15-sm86.patch` | 138.6 KB | Clean-room diff against `strata-glimmer15-sm86` @ `84fd125` (`packed-int4` 1M engine) | MIT |
 | KVQSA v2 kernels | `patches/qsa_sm86.cuh`, `patches/qsa_sm86.cu` | 24.9 KB | Vectorized `int4` `dp4a` + `uint32` `anchor2` + deterministic top-K | MIT |
 | Engram loader | `patches/yeng1_sidecar.hpp` | 13.5 KB | Mmap `YENG1` v3 sidecar reader and causal n-gram lookup | MIT |
 | YURI v2 steering | `yuri-muse-glimmer-v2-strata.gguf` | 1.36 MB | Layers `26:42` @ `0.035`, Gram-Schmidt orthogonalized vs refusal (`2.07e-9` max cos) | MIT |
@@ -161,9 +168,35 @@ All four context depths passed exact retrieval (`4/4 hit=True`) on one RTX 3090 
 | 512K | 520,903 | 968.7 -> 1,335.8 -> **1,371.7 tok/s** | 184.23 / **222.60 tok/s** | 419.96 s |
 | **1M** | **951,625** | 790.3 -> 1,201.1 -> **1,244.1 tok/s (+57.4%)** | 161.10 / **195.69 tok/s** | **769.36 s** |
 
-## Building the Optional 1M `sm_86` C++ Engine (24 GB RTX 3090)
+## Building the `v1.2.0` Native GGUF + 1M `sm_86` Engine (16 GB and 24 GB GPUs)
 
-If you want the full 1M pure-VRAM `sm_86` C++ engine instead of the self-contained GGUFs above (note: this custom C++ runtime reads the upstream `packed-int4` directory format rather than GGUF):
+Run our self-contained **YURI-baked GGUFs directly from this page at full `1,048,576` (1M) pure-VRAM context** with zero `--cvec` flags and zero separate `packed-int4` download:
+
+| v1.2.0 Mode (1x RTX 3090, ZERO `--cvec`) | Device VRAM | Code-Edit Burst | Greedy Decode | Lossless `temp=1.0` | Uncached Needle | Refusal Gate |
+|---|---:|---:|---:|---:|---|---|
+| `IQ2_XS` + DFlash-2 + KVQSA v2 (**1M**) | **14.34 GiB** | 334.3 tok/s | 136.3 tok/s | 82.9 tok/s | 67K runs (needs >512 cap) | Baked BF16 (`10/10` llama.cpp) |
+| **`IQ3_XXS` + DFlash-2 + KVQSA v2 + Engram (1M)** | **15.96 GiB** | **419.8 tok/s** | **198.6 tok/s** | **113.2 tok/s** (`0` fail) | **67,383 tok EXACT HIT** | **10/10 answered, 0 refusals** |
+| `IQ3_XXS` + DFlash-2 + `attn_int8` (**256K**) | **13.08 GiB** | **441.1 tok/s** | **193.3 tok/s** | **113.5 tok/s** (`0` fail) | **29,575 tok EXACT HIT** | Baked BF16 (`50/50` Refusal-50) |
+
+```bash
+git clone https://github.com/nexuslinkproductions/Muse-Glimmer-1.5-30B-YURI-1M.git
+cd Muse-Glimmer-1.5-30B-YURI-1M
+
+# 1. Build v1.2.0 native GGUF + 1M sm_86 engine (rebased on alesha-pro/Strata @ bf17265)
+./scripts/build-v1.2.0.sh
+
+# 2. Launch FULL 1,048,576 (1M) pure VRAM directly on YURI-baked IQ3_XXS (15.96 GiB) or IQ2_XS (14.34 GiB)
+STRATA_DIR=./Strata-yuri-v1.2.0/engine/src/glimmer15 \
+TOKENIZER_DIR=/path/to/tokenizer-root \
+GGUF_PATH=./Muse-Glimmer-1.5-30B-YURI-1M-IQ3_XXS.gguf \
+DRAFT_GGUF=./dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf \
+QSA_DIR=./qsa-glimmer \
+  ./scripts/serve-gguf-1m.sh 18080
+```
+
+### Legacy `v1.0` `packed-int4` 1M Engine (`84fd125`)
+
+If you prefer the original `v1.0` `packed-int4` build (`489 tok/s` `Suffix-32`, `210.6 tok/s` median):
 
 ```bash
 git clone https://github.com/nexuslinkproductions/Muse-Glimmer-1.5-30B-YURI-1M.git
@@ -212,6 +245,7 @@ Override context capacity with `GLIMMER_CAPACITY=524288` or disable Engram at la
 | `qsa_glimmer_13l.bin` | 55,424,800 | `6bfef1fab917681d937479159241810a38d16797d60ce936115224730da2e2c0` |
 | `yuri_ds41_l1_k524k_d256_q4.yeng1` | 1,865,935,140 | `d81ae1ca6cbdb9ce000fe1a437ceb8e61455cecd3f518bb7cdf29a3e0d5d271e` |
 | `glimmer_l1_engram_adapter.yengp1` | 84,236,400 | `2d3b974ad425b6226e6ce509f569949fd5895551a430f09907b51e7d44f84fc6` |
+| `patches/yuri-glimmer15-sm86-v1.2.0.patch` | 144,838 | `87d4f9ef0326a8d155e0e969f0f64935405e64386812df3fbe1b8c09d29d05bd` |
 | `tensor-allocation/*.rco-allocation.txt` (5 files) | 113,627 total | Verified in `SHA256SUMS` and `MANIFEST.json` |
 
 ## Support the work
