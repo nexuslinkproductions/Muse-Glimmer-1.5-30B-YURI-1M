@@ -4,7 +4,7 @@
 # weights are fetched separately into $MODEL_DIR.
 set -euo pipefail
 
-HF_REPO="${HF_REPO:-nexuslink/YURI-Muse-Glimmer-1.5-30B-SM86-1M-Engram}"
+HF_REPO="${HF_REPO:-nexuslink/Muse-Glimmer-1.5-30B-YURI-1M}"
 OUT_DIR="${OUT_DIR:-./artifacts}"
 mkdir -p "$OUT_DIR"
 

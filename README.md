@@ -13,7 +13,7 @@ tags:
 - control-vector
 ---
 
-# YURI Muse Glimmer 1.5 30B · 1M Pure VRAM · WMMA Engram · Lossless DFlash-2 · RTX 3090
+# Muse Glimmer 1.5 30B YURI 1M · RTX 3090 · 1M Pure VRAM · WMMA Engram · Lossless DFlash-2
 
 Running a dense 30B reasoning model with a full **1,048,576-token pure-VRAM context window**, lossless speculative sampling above temperature 0, a 4-warp `Suffix-32` burst kernel hitting **461 to 489 tok/s** on code edits, and a distilled DeepSeek-V4.1 Layer-1 Neural Engram executing directly on Ampere Tensor Cores on a single six-year-old 24 GB RTX 3090 is the kind of local stack I wanted to use every day. After the reception on my first 3090 release, I built this clean-room engine patch set, calibrated sidecar bundle, and end-to-end verification suite so anyone on a single 24 GB card can build and run the full stack out of the box. Say hi or follow the next builds on X at [@_nexuslink](https://x.com/_nexuslink).
 
@@ -22,7 +22,7 @@ Running a dense 30B reasoning model with a full **1,048,576-token pure-VRAM cont
 **461.51 tok/s code-edit burst at full 1M context (`489.19 tok/s` at 512K), 210.56 tok/s median decode (`263.89 tok/s` sustained write, `276.04 tok/s` peak), up to 1,704.6 tok/s prefill at 16K and 1,244.1 tok/s uncached prefill at 951,625 tokens (4/4 exact retrieval across 64K / 256K / 512K / 1M), and 3.18x lossless speculative speedup at `temp=1.0` (`41.95 -> 133.44 tok/s`).**
 **One stock 24 GB RTX 3090 (`350 W`, `0 OC`): 20,408 MiB (19.93 GiB) `cudaMalloc` device footprint at full 1,048,576 context with WMMA Engram loaded and zero CPU KV offload.**
 
-Serving scripts, client configs, architecture theory, and raw benchmark JSONs: **[GitHub: nexuslinkproductions/YURI-Muse-Glimmer-1.5-30B-SM86-1M-Engram](https://github.com/nexuslinkproductions/YURI-Muse-Glimmer-1.5-30B-SM86-1M-Engram)**. Every artifact checksum is verified in `SHA256SUMS` and `MANIFEST.json`. Upstream `packed-int4` base weights for Muse-Glimmer-1.5-30B are fetched separately and are excluded from this repository.
+Serving scripts, client configs, architecture theory, and raw benchmark JSONs: **[GitHub: nexuslinkproductions/Muse-Glimmer-1.5-30B-YURI-1M](https://github.com/nexuslinkproductions/Muse-Glimmer-1.5-30B-YURI-1M)**. Every artifact checksum is verified in `SHA256SUMS` and `MANIFEST.json`. Upstream `packed-int4` base weights for Muse-Glimmer-1.5-30B are fetched separately and are excluded from this repository.
 
 > **Credits:** Muse Glimmer 1.5 30B base model authors, Strata `glimmer15` `sm_86` engine authors (base commit `84fd125`), KVQSA sparse attention researchers, DeepSeek-V4.1 Layer-1 Engram architecture, and [Zagitta/gpu-unlock](https://github.com/Zagitta/gpu-unlock) (`v2.0.0` kernel module lifting GeForce half-rate tensor caps).
 
@@ -66,7 +66,7 @@ Other Muse Glimmer 1.5 uploads ship raw weights or an ablation vector over stock
 - **Direct-store TP1 prefill (`GLIMMER_PP_NOSPLIT=1`).** Eliminates split-K temporary writes and finish kernels on TP1 `M > 128` projections (including BF16 draft `fc`), raising 16K prefill to `1,704.6 tok/s` (`512K` unspilled) and 1M prefill from `1,201.1` to `1,244.1 tok/s`.
 - **High-budget serving runtime + CPU vision offload.** Ships `-O3` CUDA target builds, CPU-offloaded vision/OCR (`--vision-device cpu`), `131,072` default output budget (`1,048,576` cap) with thinking enabled, `ThreadingHTTPServer` (`1.35 ms` concurrent `/health` + `/metrics` during 64K prefill), and a desktop-safe live VRAM auto-fit launcher.
 
-Footprint math, kernel rooflines, and sampling proofs: [docs/THEORY.md](https://github.com/nexuslinkproductions/YURI-Muse-Glimmer-1.5-30B-SM86-1M-Engram/blob/main/docs/THEORY.md).
+Footprint math, kernel rooflines, and sampling proofs: [docs/THEORY.md](https://github.com/nexuslinkproductions/Muse-Glimmer-1.5-30B-YURI-1M/blob/main/docs/THEORY.md).
 
 ## Public Frontier Benchmarks
 
@@ -141,8 +141,8 @@ All four context depths passed exact retrieval (`4/4 hit=True`) on one RTX 3090 
 ## Running it
 
 ```bash
-git clone https://github.com/nexuslinkproductions/YURI-Muse-Glimmer-1.5-30B-SM86-1M-Engram.git
-cd YURI-Muse-Glimmer-1.5-30B-SM86-1M-Engram
+git clone https://github.com/nexuslinkproductions/Muse-Glimmer-1.5-30B-YURI-1M.git
+cd Muse-Glimmer-1.5-30B-YURI-1M
 
 # 1. Download calibrated sidecars & verify SHA256SUMS
 ./scripts/download.sh
@@ -156,10 +156,10 @@ MODEL_DIR=/path/to/Muse-Glimmer-1.5-30B-packed-int4 \
   ./scripts/serve.sh 18080
 ```
 
-Override context capacity with `GLIMMER_CAPACITY=524288` or disable Engram at launch with `GLIMMER_ENGRAM_ALPHA=0.0`. The server listens on `127.0.0.1:18080` with an OpenAI-compatible API (`model="yuri-muse-glimmer-30b"`). Client configs for `llama-swap`, `opencode`, `hermes`, and `dunno-proxy` Hook-3 are in [configs/](https://github.com/nexuslinkproductions/YURI-Muse-Glimmer-1.5-30B-SM86-1M-Engram/tree/main/configs).
+Override context capacity with `GLIMMER_CAPACITY=524288` or disable Engram at launch with `GLIMMER_ENGRAM_ALPHA=0.0`. The server listens on `127.0.0.1:18080` with an OpenAI-compatible API (`model="yuri-muse-glimmer-30b"`). Client configs for `llama-swap`, `opencode`, `hermes`, and `dunno-proxy` Hook-3 are in [configs/](https://github.com/nexuslinkproductions/Muse-Glimmer-1.5-30B-YURI-1M/tree/main/configs).
 
 ## Support the work
 
 Frontier AI should not live solely behind rate-limited APIs and cloud subscriptions. Putting fast, uncensored, 1M-context intelligence on hardware regular people own takes long nights, custom CUDA kernels, and relentless benchmarking. If this release earned a spot on your rig and you want to back deeper local AI research, hardware tuning, and more open community builds, donations and sponsorships directly fund the time and silicon to keep going. Reach out on X at [@_nexuslink](https://x.com/_nexuslink) to sponsor a build or collaborate.
 
-Patches, scripts, adapters, and docs here are [MIT](https://github.com/nexuslinkproductions/YURI-Muse-Glimmer-1.5-30B-SM86-1M-Engram/blob/main/LICENSE); `qsa_glimmer_13l.bin` is Apache-2.0, and upstream base weights keep their respective upstream licenses.
+Patches, scripts, adapters, and docs here are [MIT](https://github.com/nexuslinkproductions/Muse-Glimmer-1.5-30B-YURI-1M/blob/main/LICENSE); `qsa_glimmer_13l.bin` is Apache-2.0, and upstream base weights keep their respective upstream licenses.

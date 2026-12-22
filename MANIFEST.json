@@ -1,5 +1,5 @@
 {
-  "release": "YURI-Muse-Glimmer-1.5-30B-SM86-1M-Engram",
+  "release": "Muse-Glimmer-1.5-30B-YURI-1M",
   "version": "1.0.0",
   "status": "public_release_1",
   "base_model": "Muse-Glimmer-1.5-30B (upstream; packed-int4 weights fetched separately and NOT bundled here)",
