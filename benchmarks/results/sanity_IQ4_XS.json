@@ -1,0 +1,30 @@
+{
+  "tier": "IQ4_XS",
+  "vram_used_mib": 16212,
+  "tests": [
+    {
+      "name": "math",
+      "ok": true,
+      "tok": 308,
+      "tps": 29.53,
+      "reasoning_len": 945,
+      "preview": "338350"
+    },
+    {
+      "name": "code",
+      "ok": true,
+      "tok": 2920,
+      "tps": 29.0,
+      "reasoning_len": 7391,
+      "preview": "```python\ndef longest_pal(s: str) -> str:\n    \"\"\"Return the longest palindromic substring of s.\"\"\"\n    n = len(s)\n    if n == 0:\n        ret"
+    },
+    {
+      "name": "logic",
+      "ok": true,
+      "tok": 276,
+      "tps": 28.54,
+      "reasoning_len": 981,
+      "preview": "5"
+    }
+  ]
+}

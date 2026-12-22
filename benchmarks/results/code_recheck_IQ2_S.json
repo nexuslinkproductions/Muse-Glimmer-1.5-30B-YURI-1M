@@ -1,0 +1,21 @@
+{
+  "tier": "IQ2_S",
+  "tests": [
+    {
+      "name": "code_short",
+      "ok": true,
+      "tok": 1766,
+      "sec": 36.11,
+      "reasoning_len": 6212,
+      "preview": "```python\nfrom math import isqrt\n\ndef is_prime(n):\n    if not isinstance(n, int) or n < 2:\n        return False\n    if n % 2 == 0:\n        return n == 2\n    for"
+    },
+    {
+      "name": "code_pal",
+      "ok": true,
+      "tok": 1070,
+      "sec": 21.78,
+      "reasoning_len": 3638,
+      "preview": "```python\ndef longest_pal(s):\n    ans = \"\"\n    def expand(l, r):\n        nonlocal ans\n        while l >= 0 and r < len(s) and s[l] == s[r]:\n            l -= 1\n "
+    }
+  ]
+}

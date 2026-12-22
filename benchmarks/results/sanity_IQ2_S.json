@@ -1,0 +1,30 @@
+{
+  "tier": "IQ2_S",
+  "vram_used_mib": 10772,
+  "tests": [
+    {
+      "name": "math",
+      "ok": true,
+      "tok": 436,
+      "tps": 30.36,
+      "reasoning_len": 1364,
+      "preview": "338350"
+    },
+    {
+      "name": "code",
+      "ok": false,
+      "tok": 4096,
+      "tps": 30.37,
+      "reasoning_len": 12816,
+      "preview": ""
+    },
+    {
+      "name": "logic",
+      "ok": true,
+      "tok": 359,
+      "tps": 30.67,
+      "reasoning_len": 1329,
+      "preview": "5"
+    }
+  ]
+}

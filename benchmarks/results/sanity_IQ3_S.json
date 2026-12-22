@@ -1,0 +1,30 @@
+{
+  "tier": "IQ3_S",
+  "vram_used_mib": 12691,
+  "tests": [
+    {
+      "name": "math",
+      "ok": true,
+      "tok": 372,
+      "tps": 27.33,
+      "reasoning_len": 1106,
+      "preview": "338350"
+    },
+    {
+      "name": "code",
+      "ok": false,
+      "tok": 4096,
+      "tps": 28.21,
+      "reasoning_len": 12686,
+      "preview": ""
+    },
+    {
+      "name": "logic",
+      "ok": true,
+      "tok": 448,
+      "tps": 28.84,
+      "reasoning_len": 1593,
+      "preview": "5"
+    }
+  ]
+}

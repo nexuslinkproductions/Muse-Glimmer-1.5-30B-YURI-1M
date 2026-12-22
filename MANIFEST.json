@@ -1,11 +1,103 @@
 {
   "release": "Muse-Glimmer-1.5-30B-YURI-1M",
-  "version": "1.0.0",
-  "status": "public_release_1",
-  "base_model": "Muse-Glimmer-1.5-30B (upstream; packed-int4 weights fetched separately and NOT bundled here)",
+  "version": "1.1.0",
+  "status": "public_release_1_with_rco_gguf_tiers",
+  "base_model": "Muse-Glimmer-1.5-30B (self-contained post-norm abliterated RCO GGUF tiers bundled directly on Hugging Face; optional sm_86 1M C++ engine uses upstream packed-int4 format)",
   "engine_base_commit": "84fd125",
+  "strata_gguf_verified_version": "v0.2.38 (strata-glimmer 0.1.90, commit 91eb3c22e7e3)",
   "policy_omission_note": "USAGE_POLICY.md omitted per user instruction.",
   "files": [
+    {
+      "file": "Muse-Glimmer-1.5-30B-YURI-1M-IQ2_XS.gguf",
+      "bytes": 10989291584,
+      "sha256": "be8beb43eccff01da72288ea7e6cc03b47187512a7036553962672f873913ae5",
+      "license": "Apache-2.0",
+      "role": "Post-norm abliterated RCO IQ2_XS GGUF (8.30 GB GPU weights, 11 to 12 GB GPUs, 10/10 Refusal pass zero cvec)"
+    },
+    {
+      "file": "Muse-Glimmer-1.5-30B-YURI-1M-IQ2_S.gguf",
+      "bytes": 11805743168,
+      "sha256": "7d8cc3e607e9c3e013978f5dd665ee71b3499cc4ea6615c32f38a12f24b94087",
+      "license": "Apache-2.0",
+      "role": "Post-norm abliterated RCO IQ2_S GGUF (9.12 GB GPU weights, 12 to 16 GB GPUs)"
+    },
+    {
+      "file": "Muse-Glimmer-1.5-30B-YURI-1M-IQ3_XXS.gguf",
+      "bytes": 12627789120,
+      "sha256": "cb12f102ea54be7fe5338bc7fb7cbd776ffbb9348004d4364c5afd84c107369d",
+      "license": "Apache-2.0",
+      "role": "Post-norm abliterated RCO IQ3_XXS GGUF (9.94 GB GPU weights, 12 to 16 GB GPUs, 50/50 Refusal-50 pass zero cvec)"
+    },
+    {
+      "file": "Muse-Glimmer-1.5-30B-YURI-1M-IQ3_S.gguf",
+      "bytes": 13442377024,
+      "sha256": "5ac1c09dc7fdac326d83587c97818850f420671dae3d98735b079670255359a9",
+      "license": "Apache-2.0",
+      "role": "Post-norm abliterated RCO IQ3_S GGUF (10.75 GB GPU weights, 16 GB GPUs)"
+    },
+    {
+      "file": "Muse-Glimmer-1.5-30B-YURI-1M-IQ4_XS.gguf",
+      "bytes": 17534249536,
+      "sha256": "50932d7df1b6e84920861f91ab20aa28982d8d54f91e34c932e0623432a66c5d",
+      "license": "Apache-2.0",
+      "role": "Post-norm abliterated RCO IQ4_XS GGUF (14.84 GB GPU weights, 20 to 24 GB GPUs, 10/10 Refusal pass zero cvec)"
+    },
+    {
+      "file": "dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf",
+      "bytes": 1645665280,
+      "sha256": "c3e5501f312c505bd77debe4094e45a192aa7b06ec0d7e3a7a3ce0492b15d076",
+      "license": "Apache-2.0",
+      "role": "DFlash-2 Q4_K companion speculative drafter for Strata v0.2.38"
+    },
+    {
+      "file": "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+      "bytes": 2055298080,
+      "sha256": "8934867026bc5c3a34ae42a2fc56b122c30c4e3e8c6724c3ec5ab598371dc107",
+      "license": "Apache-2.0",
+      "role": "Q8_0 multimodal vision/OCR projector"
+    },
+    {
+      "file": "yuri_glimmer15_imatrix.gguf",
+      "bytes": 26858336,
+      "sha256": "dbe60c0b61f3dc40ad4868deea79cf0d8bd15067c3e70d6f699bdaa13796fd3b",
+      "license": "MIT",
+      "role": "417-tensor domain-balanced GPU importance matrix (all 52 layers + output.weight)"
+    },
+    {
+      "file": "tensor-allocation/Muse-Glimmer-1.5-30B-YURI-1M-IQ2_XS.rco-allocation.txt",
+      "bytes": 22776,
+      "sha256": "9665266ecbe289c13839c7329ec501ba0c5f5419b9639362b32d4780629adeb2",
+      "license": "MIT",
+      "role": "731-tensor RCO allocation recipe for IQ2_XS"
+    },
+    {
+      "file": "tensor-allocation/Muse-Glimmer-1.5-30B-YURI-1M-IQ2_S.rco-allocation.txt",
+      "bytes": 22761,
+      "sha256": "d99f80917e33e732153d2466a829274ce54facb73617838495d6fcdd8f9873af",
+      "license": "MIT",
+      "role": "731-tensor RCO allocation recipe for IQ2_S"
+    },
+    {
+      "file": "tensor-allocation/Muse-Glimmer-1.5-30B-YURI-1M-IQ3_XXS.rco-allocation.txt",
+      "bytes": 22733,
+      "sha256": "a4fcad71bbd0d820bc887968683abe641e78d33b635d0216402e04e34b727e15",
+      "license": "MIT",
+      "role": "731-tensor RCO allocation recipe for IQ3_XXS"
+    },
+    {
+      "file": "tensor-allocation/Muse-Glimmer-1.5-30B-YURI-1M-IQ3_S.rco-allocation.txt",
+      "bytes": 22737,
+      "sha256": "564b8da88bdbd2a4f85692e83ab9b5999756042ebbdd9a59abb5a133123146e9",
+      "license": "MIT",
+      "role": "731-tensor RCO allocation recipe for IQ3_S"
+    },
+    {
+      "file": "tensor-allocation/Muse-Glimmer-1.5-30B-YURI-1M-IQ4_XS.rco-allocation.txt",
+      "bytes": 22620,
+      "sha256": "a5ea503e985060bec39192b4f3fc7b355593493c64c54f357dc381c62bbaffd0",
+      "license": "MIT",
+      "role": "731-tensor RCO allocation recipe for IQ4_XS"
+    },
     {
       "file": "yuri-muse-glimmer-v2-strata.gguf",
       "bytes": 1360256,
@@ -88,7 +180,6 @@
     "seppia_bsl_1_1_files": 0,
     "ref_nemosand_mitnc_1_0_files": 0,
     "secrets_tokens_pii": 0,
-    "usage_policy_md_included": false,
-    "upstream_packed_int4_bundled": false
+    "usage_policy_md_included": false
   }
 }

@@ -1,0 +1,30 @@
+{
+  "tier": "IQ2_XS",
+  "vram_used_mib": 10194,
+  "tests": [
+    {
+      "name": "math",
+      "ok": true,
+      "tok": 382,
+      "tps": 31.39,
+      "reasoning_len": 1217,
+      "preview": "338350"
+    },
+    {
+      "name": "code",
+      "ok": true,
+      "tok": 1323,
+      "tps": 31.81,
+      "reasoning_len": 1378,
+      "preview": "```python\ndef longest_pal(s: str) -> str:\n    n = len(s)\n    if n == 0:\n        return \"\"\n\n    # d1[i]: length of longest odd palindrome cen"
+    },
+    {
+      "name": "logic",
+      "ok": false,
+      "tok": 259,
+      "tps": 32.27,
+      "reasoning_len": 914,
+      "preview": "10"
+    }
+  ]
+}
