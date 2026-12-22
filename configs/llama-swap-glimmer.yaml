@@ -1,0 +1,9 @@
+# Omarchy Local AI / llama-swap entry for YURI Muse Glimmer 1.5 30B
+# Place under top-level `models:` in llama-swap config.yaml.
+  "yuri-muse-glimmer-30b":
+    name: "YURI Muse Glimmer 1.5 30B (1M VRAM · WMMA Engram · Lossless DFlash-2)"
+    cmd: >
+      /path/to/YURI-Muse-Glimmer-1.5-30B-SM86-1M-Engram/scripts/serve.sh ${PORT}
+    ttl: 600
+    aliases: ["muse-glimmer-30b", "muse-glimmer", "glimmer"]
+    capabilities: { in: [text, image], out: [text], tools: true, context: 1048576 }

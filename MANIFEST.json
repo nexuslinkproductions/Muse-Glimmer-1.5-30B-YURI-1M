@@ -1,0 +1,94 @@
+{
+  "release": "YURI-Muse-Glimmer-1.5-30B-SM86-1M-Engram",
+  "version": "1.0.0",
+  "status": "public_release_1",
+  "base_model": "Muse-Glimmer-1.5-30B (upstream; packed-int4 weights fetched separately and NOT bundled here)",
+  "engine_base_commit": "84fd125",
+  "policy_omission_note": "USAGE_POLICY.md omitted per user instruction.",
+  "files": [
+    {
+      "file": "yuri-muse-glimmer-v2-strata.gguf",
+      "bytes": 1360256,
+      "sha256": "8b15234a3a8a2020210f33b671d4d5667e462ed1c91735c9ebfec1b45b69d5fb",
+      "license": "MIT",
+      "role": "Orthogonalized YURI v2 steering control vector (layers 26:42 @ 0.035)"
+    },
+    {
+      "file": "qsa_glimmer_13l.bin",
+      "bytes": 55424800,
+      "sha256": "6bfef1fab917681d937479159241810a38d16797d60ce936115224730da2e2c0",
+      "license": "Apache-2.0",
+      "role": "KVQSA 13-layer global-attention block-selector sidecar (GQSA1)"
+    },
+    {
+      "file": "yuri_ds41_l1_k524k_d256_q4.yeng1",
+      "bytes": 1865935140,
+      "sha256": "d81ae1ca6cbdb9ce000fe1a437ceb8e61455cecd3f518bb7cdf29a3e0d5d271e",
+      "license": "MIT",
+      "role": "Distilled DeepSeek-V4.1 Layer-1 Engram table (YENG1 v3, 12.58M Q4 rows, d=256)"
+    },
+    {
+      "file": "glimmer_l1_engram_adapter.yengp1",
+      "bytes": 84236400,
+      "sha256": "2d3b974ad425b6226e6ce509f569949fd5895551a430f09907b51e7d44f84fc6",
+      "license": "MIT",
+      "role": "Contrastive Layer-1 Engram adapter (YENGP1 v2, rank=64, orthogonalized vs refusal)"
+    },
+    {
+      "file": "patches/yuri-glimmer15-sm86.patch",
+      "bytes": 138648,
+      "sha256": "a386efe5c7cf4efb24825b75d836691f263bb5c4aa88a7baa1b23a9692ebe3b8",
+      "license": "MIT",
+      "role": "Git diff against strata-glimmer15-sm86 @ 84fd125"
+    },
+    {
+      "file": "patches/qsa_sm86.cuh",
+      "bytes": 2929,
+      "sha256": "dec4cd52e78ab1dbdff73cfce755c5e9dce910a1109b52fdaf10affcd1785fe0",
+      "license": "MIT",
+      "role": "Clean-room sm_86 KVQSA v2 header"
+    },
+    {
+      "file": "patches/qsa_sm86.cu",
+      "bytes": 21961,
+      "sha256": "a7b6ffdee977ff0ee736cd03ddf5b1ad8690db6179fd6fe02d13aa4f5c624022",
+      "license": "MIT",
+      "role": "Clean-room sm_86 KVQSA v2 int4 dp4a kernel"
+    },
+    {
+      "file": "patches/yeng1_sidecar.hpp",
+      "bytes": 13535,
+      "sha256": "2e2a31385f6b8bc02256c55c936d2fa144b83e0eb5ed0027d7395484276945ba",
+      "license": "MIT",
+      "role": "Clean-room YENG1 v3 mmap sidecar loader"
+    },
+    {
+      "file": "setup/yuri-muse-glimmer-30b.sh",
+      "bytes": 2397,
+      "sha256": "1fb24d72f183bec419ee81e3d57cde87970e110c08c3ab8c8cadd339b0f8ad4d",
+      "license": "MIT",
+      "role": "Desktop-safe VRAM auto-fit launcher"
+    },
+    {
+      "file": "setup/llama-swap-glimmer.yaml",
+      "bytes": 688,
+      "sha256": "dcc0736a00a7c83375622b3887f721f493e022620d85fa536157c0c57e3ca014",
+      "license": "MIT",
+      "role": "Standalone llama-swap entry"
+    },
+    {
+      "file": "setup/dunno-proxy-hook3.md",
+      "bytes": 2052,
+      "sha256": "54ed27bd93f895c0b010c65e7761316b113509228351dae65c5ae021252834e2",
+      "license": "MIT",
+      "role": "dunno-proxy (:18085) + Hook-3 v2 guide"
+    }
+  ],
+  "excluded_licenses_check": {
+    "seppia_bsl_1_1_files": 0,
+    "ref_nemosand_mitnc_1_0_files": 0,
+    "secrets_tokens_pii": 0,
+    "usage_policy_md_included": false,
+    "upstream_packed_int4_bundled": false
+  }
+}

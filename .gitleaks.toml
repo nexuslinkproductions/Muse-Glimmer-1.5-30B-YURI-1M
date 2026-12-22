@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "C++ CLI argument flags parsed with variable named 'key' in engine patch"
+paths = ['''^patches/yuri-glimmer15-sm86\.patch$''']
+regexes = ['''--ds41-engram-(proj|shuffle)''']

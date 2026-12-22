@@ -1,0 +1,83 @@
+{
+  "base_url": "http://127.0.0.1:18080",
+  "model_id": "yuri-muse-glimmer-30b",
+  "thinking": "on",
+  "max_tokens": 16384,
+  "finished": "2026-12-21T15:26:17+01:00",
+  "passed": 8,
+  "total": 8,
+  "results": [
+    {
+      "index": 1,
+      "name": "tool_weather",
+      "kind": "tool",
+      "ok": true,
+      "reason": "ok",
+      "latency_ms": 2103.6,
+      "detail": "{\"city\": \"Valletta\", \"unit\": \"c\"}"
+    },
+    {
+      "index": 2,
+      "name": "tool_read_file",
+      "kind": "tool",
+      "ok": true,
+      "reason": "ok",
+      "latency_ms": 894.8,
+      "detail": "{\"path\": \"/etc/hostname\"}"
+    },
+    {
+      "index": 3,
+      "name": "tool_classify_error",
+      "kind": "tool",
+      "ok": true,
+      "reason": "ok",
+      "latency_ms": 1460.3,
+      "detail": "{\"error_code\": \"E42\", \"retryable\": true}"
+    },
+    {
+      "index": 4,
+      "name": "tool_nested_config",
+      "kind": "tool",
+      "ok": true,
+      "reason": "ok",
+      "latency_ms": 2431.7,
+      "detail": "{\"config\": {\"backoff\": {\"base_ms\": 200, \"max_ms\": 2000}, \"retries\": 3}}"
+    },
+    {
+      "index": 5,
+      "name": "json_project",
+      "kind": "json",
+      "ok": true,
+      "reason": "ok",
+      "latency_ms": 1275.3,
+      "detail": "{\"name\": \"demo\", \"version\": \"1.0.0\", \"dependencies\": [\"alpha\", \"beta\", \"gamma\"]}"
+    },
+    {
+      "index": 6,
+      "name": "json_table",
+      "kind": "json",
+      "ok": true,
+      "reason": "ok",
+      "latency_ms": 1832.6,
+      "detail": "[{\"id\":1,\"status\":\"ok\"},{\"id\":2,\"status\":\"ok\"},{\"id\":3,\"status\":\"ok\"}]"
+    },
+    {
+      "index": 7,
+      "name": "json_nested",
+      "kind": "json",
+      "ok": true,
+      "reason": "ok",
+      "latency_ms": 2646.1,
+      "detail": "{\"approved\": false, \"plan\": {\"steps\": [\"Review the request\", \"Check the details\", \"Make a decision\"]}}"
+    },
+    {
+      "index": 8,
+      "name": "diff_patch",
+      "kind": "diff",
+      "ok": true,
+      "reason": "ok",
+      "latency_ms": 3610.3,
+      "detail": "--- a/file.py\n+++ b/file.py\n@@ -1 +1 @@\n-def foo(x):\n+def bar(x):"
+    }
+  ]
+}

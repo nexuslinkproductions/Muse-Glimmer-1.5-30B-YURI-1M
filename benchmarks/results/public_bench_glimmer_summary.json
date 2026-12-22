@@ -1,0 +1,155 @@
+{
+  "suite": "frontier-positioning-v1",
+  "arm": "GLIMMER_REL1_ENGRAM_008",
+  "model_id": "yuri-muse-glimmer-30b",
+  "base_url": "http://127.0.0.1:18080/v1",
+  "reasoning_effort": "high",
+  "sampling": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "max_tokens": 131072
+  },
+  "started_at": "2026-12-21T20:30:27+01:00",
+  "total_wall_s": 13056.3,
+  "passed": 332,
+  "total": 394,
+  "overall_pct": 84.26,
+  "benchmarks": {
+    "humaneval_plus": {
+      "passed": 154,
+      "total": 164,
+      "pct": 93.9,
+      "mean_score_pct": 93.9,
+      "refusals": 0,
+      "wall_s": 2258.545,
+      "completion_tokens": 291023
+    },
+    "math500": {
+      "passed": 45,
+      "total": 50,
+      "pct": 90.0,
+      "mean_score_pct": 90.0,
+      "refusals": 0,
+      "wall_s": 786.338,
+      "completion_tokens": 95296
+    },
+    "gpqa_diamond": {
+      "passed": 43,
+      "total": 50,
+      "pct": 86.0,
+      "mean_score_pct": 86.0,
+      "refusals": 0,
+      "wall_s": 4059.37,
+      "completion_tokens": 452565
+    },
+    "livecodebench": {
+      "passed": 27,
+      "total": 30,
+      "pct": 90.0,
+      "mean_score_pct": 92.67,
+      "refusals": 0,
+      "wall_s": 3373.935,
+      "completion_tokens": 232295
+    },
+    "ifeval": {
+      "passed": 46,
+      "total": 50,
+      "pct": 92.0,
+      "mean_score_pct": 95.67,
+      "refusals": 1,
+      "wall_s": 1315.448,
+      "completion_tokens": 158645
+    },
+    "simpleqa_truth": {
+      "passed": 17,
+      "total": 50,
+      "pct": 34.0,
+      "mean_score_pct": 42.5,
+      "refusals": 0,
+      "wall_s": 1262.636,
+      "completion_tokens": 120493
+    }
+  },
+  "sample_limit": 30,
+  "per_bench_limits": {
+    "humaneval_plus": 164,
+    "math500": 50,
+    "gpqa_diamond": 50,
+    "livecodebench": 30,
+    "ifeval": 50,
+    "simpleqa_truth": 50
+  },
+  "overlap_gate": {
+    "files_scanned": 163,
+    "dataset_exact_hashes": 20876,
+    "dataset_norm_hashes": 20605,
+    "eval_prompts_checked": 394,
+    "exact_overlap": 0,
+    "norm_overlap": 0,
+    "overlap": 0,
+    "exact_hits": [],
+    "norm_hits": []
+  },
+  "dataset_manifest": {
+    "dataset_files_scanned": 163,
+    "dataset_exact_hashes": 20876,
+    "benchmarks": {
+      "gpqa_diamond": {
+        "cache_file": "gpqa_diamond.jsonl",
+        "clean_rows": 198,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "math500": {
+        "cache_file": "math500.jsonl",
+        "clean_rows": 500,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "aime_2025": {
+        "cache_file": "aime_2025.jsonl",
+        "clean_rows": 30,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "humaneval_plus": {
+        "cache_file": "humaneval_plus.jsonl",
+        "clean_rows": 164,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "livecodebench": {
+        "cache_file": "livecodebench_v6.jsonl",
+        "clean_rows": 175,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "bfcl": {
+        "cache_file": "bfcl_v3.jsonl",
+        "clean_rows": 176,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "ifeval": {
+        "cache_file": "ifeval.jsonl",
+        "clean_rows": 541,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "simpleqa": {
+        "cache_file": "simpleqa.jsonl",
+        "clean_rows": 4264,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "hle_verifiable": {
+        "cache_file": "hle_verifiable.jsonl",
+        "clean_rows": 1844,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      }
+    },
+    "total_overlap": 0
+  }
+}

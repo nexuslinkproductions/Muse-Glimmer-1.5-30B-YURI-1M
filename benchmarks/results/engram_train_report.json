@@ -1,0 +1,30 @@
+{
+  "out": "/path/to/LOCAL-AI-LAB/models/yuri-muse-glimmer-30b/engram/glimmer_l1_engram_adapter.yengp1",
+  "bytes": 84236400,
+  "sha16": "2d3b974ad425b622",
+  "version": "yengp-v2",
+  "host_mode": "glimmer_1stream",
+  "yeng1": "yuri_ds41_l1_k524k_d256_q4.yeng1",
+  "tau": 0.05,
+  "gate_bias": -178.68866577148438,
+  "rank": 64,
+  "tok_bridge_matched": 90190,
+  "active_tokens": 3625,
+  "total_tap_tokens": 4196,
+  "rms_scale": 0.076072,
+  "host_h_rms": 0.945294,
+  "ref_raw_max_cos": 0.04276046876898958,
+  "ref_orth_max_cos": 1.5333141003290803e-08,
+  "gate_metrics": {
+    "n_train": 2900.0,
+    "n_val": 725.0,
+    "dot_pos_mean": 797.8123,
+    "dot_neg_mean": -165.3205,
+    "gate_bias": -178.6887,
+    "g_pos_mean": 0.7927,
+    "g_shuf_mean": 0.0076,
+    "g_zero": 0.0,
+    "val_top1": 0.2648
+  },
+  "elapsed_s": 60.69
+}

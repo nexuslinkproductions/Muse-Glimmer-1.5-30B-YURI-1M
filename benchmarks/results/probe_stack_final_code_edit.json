@@ -1,0 +1,24 @@
+{
+  "ok": true,
+  "prompt_tokens": 1100,
+  "completion_tokens": 4163,
+  "decode_tok_s": 384.67,
+  "ms_round": 39.92,
+  "tau": 15.3579,
+  "wall_s": 11.73,
+  "metrics_snapshot": {
+    "llamacpp:prompt_tokens_total": "27521",
+    "llamacpp:tokens_predicted_total": "29434",
+    "llamacpp:predicted_tokens_seconds": "384.67",
+    "llamacpp:requests_processing": "0",
+    "llamacpp:spec_decode_num_drafts_total": "5723",
+    "llamacpp:spec_decode_num_draft_tokens_total": "85845",
+    "llamacpp:spec_decode_num_accepted_tokens_total": "23702",
+    "llamacpp:spec_decode_tau": "15.358",
+    "glimmer_spec_invariant_failures_total": "0",
+    "glimmer_rattle_energy_checks_total": "383",
+    "glimmer_rattle_energy_ascent_vetoes_total": "100",
+    "glimmer_suffix16_rounds_total": "71",
+    "glimmer_suffix32_rounds_total": "212"
+  }
+}

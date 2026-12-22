@@ -1,0 +1,40 @@
+{
+  "serial_baseline_t10": {
+    "mode": "serial",
+    "temp": 1.0,
+    "ctok": 512,
+    "tok_s": 41.95,
+    "ms": 23.84,
+    "wall_s": 12.37
+  },
+  "spec_runs": [
+    {
+      "name": "dijkstra_t10",
+      "temp": 1.0,
+      "ctok": 2048,
+      "tok_s": 120.94,
+      "tau": 3.791,
+      "ms": 31.34,
+      "wall_s": 17.01
+    },
+    {
+      "name": "sql_t06",
+      "temp": 0.6,
+      "ctok": 2048,
+      "tok_s": 112.65,
+      "tau": 3.688,
+      "ms": 32.74,
+      "wall_s": 18.26
+    },
+    {
+      "name": "explain_t10",
+      "temp": 1.0,
+      "ctok": 2048,
+      "tok_s": 95.41,
+      "tau": 2.971,
+      "ms": 31.14,
+      "wall_s": 21.54
+    }
+  ],
+  "speedup_t10_x": 2.88
+}

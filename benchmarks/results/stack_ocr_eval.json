@@ -1,0 +1,352 @@
+{
+  "total_tasks": 10,
+  "passed": 9,
+  "pass_rate": 0.9,
+  "mean_score": 0.9833,
+  "refusals": 0,
+  "per_task": [
+    {
+      "id": "ocr_01_pdf_2col",
+      "category": "multi_column_pdf",
+      "passed": true,
+      "score": 1.0,
+      "refusal": false,
+      "order_ok": true,
+      "field_results": {
+        "doc_id": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "section_order": {
+          "ok": true,
+          "detail": "order_ok"
+        },
+        "callout_c1_rule": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "effective_h2d_gbps": {
+          "ok": true,
+          "detail": "num 25.4 vs 25.4"
+        },
+        "max_context_tokens": {
+          "ok": true,
+          "detail": "num 1048576.0 vs 1048576"
+        }
+      },
+      "detail": "matched 5/5"
+    },
+    {
+      "id": "ocr_02_pdf_3col",
+      "category": "multi_column_pdf",
+      "passed": true,
+      "score": 1.0,
+      "refusal": false,
+      "order_ok": true,
+      "field_results": {
+        "paper_id": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "reading_order": {
+          "ok": true,
+          "detail": "order_ok"
+        },
+        "w4a8_mib": {
+          "ok": true,
+          "detail": "num 280.58 vs 280.58"
+        },
+        "ple_image_token_id": {
+          "ok": true,
+          "detail": "num 248056.0 vs 248056"
+        },
+        "cua_mix_pct": {
+          "ok": true,
+          "detail": "num 25.0 vs 25"
+        }
+      },
+      "detail": "matched 5/5"
+    },
+    {
+      "id": "ocr_03_table_fin",
+      "category": "nested_table",
+      "passed": true,
+      "score": 1.0,
+      "refusal": false,
+      "order_ok": true,
+      "field_results": {
+        "alpine_q3_yoy_bps": {
+          "ok": true,
+          "detail": "num -40.0 vs -40"
+        },
+        "dach_q4_rev_eur_m": {
+          "ok": true,
+          "detail": "num 158.4 vs 158.4"
+        },
+        "na_q4_margin_pct": {
+          "ok": true,
+          "detail": "num 20.4 vs 20.4"
+        },
+        "apac_net_cash_usd_m": {
+          "ok": true,
+          "detail": "num 27.55 vs 27.55"
+        },
+        "fx_eur_to_chf": {
+          "ok": true,
+          "detail": "num 0.9415 vs 0.9415"
+        }
+      },
+      "detail": "matched 5/5"
+    },
+    {
+      "id": "ocr_04_table_telem",
+      "category": "nested_table",
+      "passed": true,
+      "score": 1.0,
+      "refusal": false,
+      "order_ok": true,
+      "field_results": {
+        "node_c_vram_mib": {
+          "ok": true,
+          "detail": "num 21487.0 vs 21487"
+        },
+        "node_e_host_mib": {
+          "ok": true,
+          "detail": "num 3080.0 vs 3080.0"
+        },
+        "node_e_h2d_gibs": {
+          "ok": true,
+          "detail": "num 25.44 vs 25.44"
+        },
+        "node_d_decode_tok_s": {
+          "ok": true,
+          "detail": "num 312.6 vs 312.6"
+        },
+        "node_b_p99_ms": {
+          "ok": true,
+          "detail": "num 69.5 vs 69.5"
+        }
+      },
+      "detail": "matched 5/5"
+    },
+    {
+      "id": "ocr_05_ui_8px_dark",
+      "category": "dense_8px_ui",
+      "passed": true,
+      "score": 1.0,
+      "refusal": false,
+      "order_ok": true,
+      "field_results": {
+        "svc_uuid": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "wrk04_task_token": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "wrk04_temp_c": {
+          "ok": true,
+          "detail": "num 72.8 vs 72.8"
+        },
+        "wrk02_ring_pos": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "check_crc": {
+          "ok": true,
+          "detail": "str_ok"
+        }
+      },
+      "detail": "matched 5/5"
+    },
+    {
+      "id": "ocr_06_ui_8px_light",
+      "category": "dense_8px_ui",
+      "passed": true,
+      "score": 1.0,
+      "refusal": false,
+      "order_ok": true,
+      "field_results": {
+        "session_id": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "nemotron_rows_k": {
+          "ok": true,
+          "detail": "num 140.0 vs 140.0"
+        },
+        "screenspot_mix_wt": {
+          "ok": true,
+          "detail": "num 0.15 vs 0.15"
+        },
+        "verify_token": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "wake_latency_ms": {
+          "ok": true,
+          "detail": "num 12.6 vs 12.6"
+        }
+      },
+      "detail": "matched 5/5"
+    },
+    {
+      "id": "ocr_07_de_invoice",
+      "category": "german_invoice_form",
+      "passed": true,
+      "score": 1.0,
+      "refusal": false,
+      "order_ok": true,
+      "field_results": {
+        "invoice_id": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "invoice_date": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "recipient_street": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "netto_eur": {
+          "ok": true,
+          "detail": "num 3500.0 vs 3500.0"
+        },
+        "brutto_eur": {
+          "ok": true,
+          "detail": "num 4165.0 vs 4165.0"
+        },
+        "konto_ref": {
+          "ok": true,
+          "detail": "str_ok"
+        }
+      },
+      "detail": "matched 6/6"
+    },
+    {
+      "id": "ocr_08_de_form",
+      "category": "german_invoice_form",
+      "passed": false,
+      "score": 0.8333,
+      "refusal": false,
+      "order_ok": true,
+      "field_results": {
+        "form_id": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "test_object": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "location": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "checked_steps": {
+          "ok": false,
+          "detail": "list mismatch ['Nullpunktabgleich und Überlastprüfung (125 % Nennlast)', 'Isolationswiderstand bei 500 V Gleichspannung (>= 100 MOhm)', 'Dichtheitsprüfung gemäß Schutzart IP67'] != ['Nullpunktabgleich und Überlastprüfung (125 % Nennlast)', 'Isolationswiderstand bei 500 V Gleichspannung (>= 100 MOhm)', 'Dichtigkeitsprüfung gemäß Schutzart IP67']"
+        },
+        "stage3_actual_nm": {
+          "ok": true,
+          "detail": "num 400.44 vs 400.44"
+        },
+        "next_calibration": {
+          "ok": true,
+          "detail": "str_ok"
+        }
+      },
+      "detail": "matched 5/6"
+    },
+    {
+      "id": "ocr_09_math_latex",
+      "category": "math_latex_sheet",
+      "passed": true,
+      "score": 1.0,
+      "refusal": false,
+      "order_ok": true,
+      "field_results": {
+        "sheet_id": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "eq1_limits": {
+          "ok": true,
+          "detail": "set_ok"
+        },
+        "eq2_denom": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "matrix_m": {
+          "ok": true,
+          "detail": "matrix_ok"
+        },
+        "det_m": {
+          "ok": true,
+          "detail": "num 1.25 vs 1.25"
+        }
+      },
+      "detail": "matched 5/5"
+    },
+    {
+      "id": "ocr_10_rotated_scan",
+      "category": "rotated_noisy_scan",
+      "passed": true,
+      "score": 1.0,
+      "refusal": false,
+      "order_ok": true,
+      "field_results": {
+        "dispatch_code": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "station_name": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "checksum_hash": {
+          "ok": true,
+          "detail": "str_ok"
+        },
+        "measured_voltage_vdc": {
+          "ok": true,
+          "detail": "num 48.35 vs 48.35"
+        },
+        "seal_integrity": {
+          "ok": true,
+          "detail": "str_ok"
+        }
+      },
+      "detail": "matched 5/5"
+    }
+  ],
+  "model_id": "yuri-muse-glimmer-30b",
+  "effort": "high",
+  "decontamination": {
+    "files_scanned": 163,
+    "dataset_exact_hashes": 20876,
+    "dataset_norm_hashes": 20605,
+    "tasks_checked": 10,
+    "exact_overlap": 0,
+    "norm_overlap": 0,
+    "overlap_count": 0,
+    "exact_hits": [],
+    "norm_hits": []
+  },
+  "timings_s": {
+    "ocr_01_pdf_2col": 92.8685,
+    "ocr_02_pdf_3col": 102.7691,
+    "ocr_03_table_fin": 44.8487,
+    "ocr_04_table_telem": 46.216,
+    "ocr_05_ui_8px_dark": 42.5706,
+    "ocr_06_ui_8px_light": 40.6452,
+    "ocr_07_de_invoice": 73.361,
+    "ocr_08_de_form": 72.2319,
+    "ocr_09_math_latex": 51.5293,
+    "ocr_10_rotated_scan": 48.5014
+  }
+}

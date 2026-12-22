@@ -1,0 +1,64 @@
+{
+  "concurrent_health_metrics": {
+    "ms": 1.08,
+    "err": null
+  },
+  "results": [
+    {
+      "label": "64K",
+      "nonce": "GSTACK-64K-29841",
+      "hit": true,
+      "prompt_tokens": 67050,
+      "completion_tokens": 181,
+      "prefill_tok_s": 1457.9,
+      "decode_tok_s": 265.5,
+      "ms_round": 28.25,
+      "tau": 7.5,
+      "wall_s": 46.77,
+      "mem_avail_gib": 36.26,
+      "content_head": "GSTACK-64K-29841"
+    },
+    {
+      "label": "256K",
+      "nonce": "GSTACK-256K-29887",
+      "hit": true,
+      "prompt_tokens": 263754,
+      "completion_tokens": 231,
+      "prefill_tok_s": 1419.1,
+      "decode_tok_s": 204.3,
+      "ms_round": 31.27,
+      "tau": 6.38889,
+      "wall_s": 187.44,
+      "mem_avail_gib": 35.81,
+      "content_head": "GSTACK-256K-29887"
+    },
+    {
+      "label": "512K",
+      "nonce": "GSTACK-512K-30075",
+      "hit": true,
+      "prompt_tokens": 520902,
+      "completion_tokens": 217,
+      "prefill_tok_s": 1335.8,
+      "decode_tok_s": 222.6,
+      "ms_round": 32.35,
+      "tau": 7.2,
+      "wall_s": 391.99,
+      "mem_avail_gib": 35.75,
+      "content_head": "GSTACK-512K-30075"
+    },
+    {
+      "label": "1M",
+      "nonce": "GSTACK-1M-30467",
+      "hit": true,
+      "prompt_tokens": 951624,
+      "completion_tokens": 239,
+      "prefill_tok_s": 1201.1,
+      "decode_tok_s": 195.69,
+      "ms_round": 33.78,
+      "tau": 6.61111,
+      "wall_s": 795.6,
+      "mem_avail_gib": 35.14,
+      "content_head": "GSTACK-1M-30467"
+    }
+  ]
+}

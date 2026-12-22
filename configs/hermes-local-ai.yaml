@@ -1,0 +1,13 @@
+# Hermes / OMP model snippet for YURI Muse Glimmer 1.5 30B
+providers:
+  local_glimmer:
+    base_url: http://127.0.0.1:18080/v1
+    api_key: local
+    models:
+      - id: yuri-muse-glimmer-30b
+        name: YURI Muse Glimmer 1.5 30B (1M Pure VRAM)
+        context_window: 1048576
+        max_tokens: 131072
+        reasoning: true
+        vision: true
+        tools: true

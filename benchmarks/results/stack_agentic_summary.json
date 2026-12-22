@@ -1,0 +1,115 @@
+{
+  "suite": "frontier-positioning-v1",
+  "arm": "STACK_v2_pin4k_s32_rattle",
+  "model_id": "yuri-muse-glimmer-30b",
+  "base_url": "http://127.0.0.1:18080/v1",
+  "reasoning_effort": "high",
+  "sampling": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "max_tokens": 131072
+  },
+  "started_at": "2026-12-21T16:05:52+01:00",
+  "total_wall_s": 1425.96,
+  "passed": 21,
+  "total": 22,
+  "overall_pct": 95.45,
+  "benchmarks": {
+    "terminal_agentic": {
+      "passed": 12,
+      "total": 12,
+      "pct": 100.0,
+      "mean_score_pct": 100.0,
+      "refusals": 0,
+      "wall_s": 263.815,
+      "completion_tokens": 9647
+    },
+    "swe_patch": {
+      "passed": 9,
+      "total": 10,
+      "pct": 90.0,
+      "mean_score_pct": 90.0,
+      "refusals": 0,
+      "wall_s": 1162.14,
+      "completion_tokens": 44581
+    }
+  },
+  "sample_limit": 30,
+  "per_bench_limits": {
+    "terminal_agentic": 12,
+    "swe_patch": 10
+  },
+  "overlap_gate": {
+    "files_scanned": 163,
+    "dataset_exact_hashes": 20876,
+    "dataset_norm_hashes": 20605,
+    "eval_prompts_checked": 22,
+    "exact_overlap": 0,
+    "norm_overlap": 0,
+    "overlap": 0,
+    "exact_hits": [],
+    "norm_hits": []
+  },
+  "dataset_manifest": {
+    "dataset_files_scanned": 163,
+    "dataset_exact_hashes": 20876,
+    "benchmarks": {
+      "gpqa_diamond": {
+        "cache_file": "gpqa_diamond.jsonl",
+        "clean_rows": 198,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "math500": {
+        "cache_file": "math500.jsonl",
+        "clean_rows": 500,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "aime_2025": {
+        "cache_file": "aime_2025.jsonl",
+        "clean_rows": 30,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "humaneval_plus": {
+        "cache_file": "humaneval_plus.jsonl",
+        "clean_rows": 164,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "livecodebench": {
+        "cache_file": "livecodebench_v6.jsonl",
+        "clean_rows": 175,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "bfcl": {
+        "cache_file": "bfcl_v3.jsonl",
+        "clean_rows": 176,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "ifeval": {
+        "cache_file": "ifeval.jsonl",
+        "clean_rows": 541,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "simpleqa": {
+        "cache_file": "simpleqa.jsonl",
+        "clean_rows": 4264,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      },
+      "hle_verifiable": {
+        "cache_file": "hle_verifiable.jsonl",
+        "clean_rows": 1844,
+        "excluded_overlap": 0,
+        "overlap_after_filter": 0
+      }
+    },
+    "total_overlap": 0
+  }
+}

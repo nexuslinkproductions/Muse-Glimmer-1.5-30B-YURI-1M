@@ -1,0 +1,64 @@
+{
+  "concurrent_health_metrics": {
+    "ms": 1.35,
+    "err": null
+  },
+  "results": [
+    {
+      "label": "64K",
+      "nonce": "YGLIM-64K-59965",
+      "hit": true,
+      "prompt_tokens": 67051,
+      "completion_tokens": 234,
+      "prefill_tok_s": 1426.7,
+      "decode_tok_s": 180.35,
+      "ms_round": 31.51,
+      "tau": 5.68293,
+      "wall_s": 48.38,
+      "mem_avail_gib": 34.43,
+      "content_head": "YGLIM-64K-59965"
+    },
+    {
+      "label": "256K",
+      "nonce": "YGLIM-256K-60014",
+      "hit": true,
+      "prompt_tokens": 263755,
+      "completion_tokens": 209,
+      "prefill_tok_s": 1448.7,
+      "decode_tok_s": 177.63,
+      "ms_round": 30.82,
+      "tau": 5.47368,
+      "wall_s": 183.71,
+      "mem_avail_gib": 27.4,
+      "content_head": "YGLIM-256K-60014"
+    },
+    {
+      "label": "512K",
+      "nonce": "YGLIM-512K-60198",
+      "hit": true,
+      "prompt_tokens": 520903,
+      "completion_tokens": 246,
+      "prefill_tok_s": 1371.7,
+      "decode_tok_s": 184.23,
+      "ms_round": 32.44,
+      "tau": 5.97561,
+      "wall_s": 419.96,
+      "mem_avail_gib": 23.87,
+      "content_head": "YGLIM-512K-60198"
+    },
+    {
+      "label": "1M",
+      "nonce": "YGLIM-1M-60617",
+      "hit": true,
+      "prompt_tokens": 951625,
+      "completion_tokens": 311,
+      "prefill_tok_s": 1244.1,
+      "decode_tok_s": 161.1,
+      "ms_round": 35.63,
+      "tau": 5.74074,
+      "wall_s": 769.36,
+      "mem_avail_gib": 24.04,
+      "content_head": "YGLIM-1M-60617"
+    }
+  ]
+}
